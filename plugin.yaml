@@ -1,5 +1,14 @@
 name: hermes-waypoint
-version: "0.1.0"
-description: Hermes Waypoint — opt-in mission knowledge, derived from Pwn Board
+version: "0.1.0-alpha.1"
+description: Experimental opt-in mission knowledge, derived from Pwn Board
+manifest_version: 2
+api_version: 1
+license: MIT
+homepage: https://github.com/vice-magus-faolan/hermes-waypoint
+config_schema:
+  binding:
+    type: dict
+    default: {}
+    description: "Profile-owned mode, absolute store path and actor; no ambient environment fallback"
 provides_tools:
   - mission_knowledge

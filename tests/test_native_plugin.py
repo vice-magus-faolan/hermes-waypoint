@@ -3,7 +3,9 @@
 Run through `hermes --run-module unittest discover -s tests -v` with
 WAYPOINT_NATIVE_TEST=1. No context-shaped doubles or core monkeypatches.
 """
+from concurrent.futures import ThreadPoolExecutor
 import json
+import threading
 import os
 from pathlib import Path
 import shutil
@@ -40,6 +42,7 @@ class NativePluginTests(unittest.TestCase):
         # credentials or the retained recovery helpers from the checkout.
         for name in ('__init__.py', 'plugin.yaml', 'mission.py', 'board_store.py'):
             shutil.copyfile(ROOT / name, self.plugin / name)
+        shutil.copytree(ROOT / 'skills', self.plugin / 'skills')
         (self.home / 'config.yaml').write_text(
             'plugins:\n  enabled: [hermes-waypoint]\n', encoding='utf-8')
         self.path = self.root / 'mission-knowledge.sqlite3'
@@ -49,9 +52,13 @@ class NativePluginTests(unittest.TestCase):
         self.addCleanup(self.manager.unload)
 
     def discover(self, mode):
+        from hermes_cli.plugins import save_plugin_setting
+        save_plugin_setting('hermes-waypoint', ('binding',), dict(
+            mode=mode, store=str(self.path), actor='bound-investigator'))
+        # Poisoned ambient values must not leak into any native registration.
         with patch.dict(os.environ, {
-            'ADAPTIVE_MODE': mode, 'ADAPTIVE_STORE': str(self.path),
-            'ADAPTIVE_PROFILE': 'bound-investigator',
+            'ADAPTIVE_MODE': 'adaptive', 'ADAPTIVE_STORE': '/must-not-use/mission-knowledge.sqlite3',
+            'ADAPTIVE_PROFILE': 'wrong-global-actor',
         }):
             self.manager.discover_and_load()
         matches = [p for p in self.manager.list_plugins()
@@ -131,3 +138,101 @@ class NativePluginTests(unittest.TestCase):
         self.assertEqual(page['result']['records'][0]['id'], record_id)
         # Native discovery is not permission to initialize a native task/session DB.
         self.assertFalse(any(p.name in {'kanban.db', 'state.db'} for p in self.home.rglob('*')))
+
+    def test_native_installer_disabled_enable_disable_and_profile_multiplex(self):
+        from hermes_cli import plugins_cmd
+        from hermes_cli.plugins import PluginManager, save_plugin_setting
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+        from hermes_cli.version_info import get_version_info
+        from board_store import Store
+
+        # This is the native install CLI handler, including clone, scan,
+        # publication and selection. A local Git URL keeps execution offline;
+        # it does not fake install by copying into plugins/.
+        fixture = self.root / 'source' / 'hermes-waypoint'
+        fixture.mkdir(parents=True)
+        for name in ('__init__.py', 'plugin.yaml', 'mission.py', 'board_store.py', 'LICENSE'):
+            shutil.copyfile(ROOT / name, fixture / name)
+        shutil.copytree(ROOT / 'skills', fixture / 'skills')
+        for args in (['init', '-q'], ['add', '.'],
+                     ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+                      'commit', '-qm', 'Selected candidate fixture']):
+            subprocess.run(['git', '-C', str(fixture), *args], check=True,
+                           capture_output=True, text=True, timeout=10)
+        revision = subprocess.check_output(['git', '-C', str(fixture), 'rev-parse', 'HEAD'], text=True).strip()
+        self.assertRegex(revision, r'^[a-f0-9]{40}$')
+        self.assertRegex(get_version_info().base_version, r'^\d+\.\d+\.\d+')
+        store = Store.initialize(self.path)
+        store.create('shared', actor='operator', origin='Synthetic native alpha',
+                     goal='Share deliberate evidence', acceptance='Separate homes and persistent history')
+        homes = [self.root / 'profiles' / name for name in ('elara-fixture', 'kernel-fixture')]
+        managers = []
+        for home in homes:
+            home.mkdir(parents=True)
+            (home / 'config.yaml').write_text('plugins:\n  enabled: []\n', encoding='utf-8')
+            token = set_hermes_home_override(home)
+            try:
+                plugins_cmd.cmd_install(fixture.as_uri(), ref=revision, enable=False, yes_deps=True)
+                installed = home / 'plugins' / 'hermes-waypoint'
+                self.assertTrue((installed / 'plugin.yaml').is_file())
+                actual = subprocess.check_output(['git', '-C', str(installed), 'rev-parse', 'HEAD'], text=True).strip()
+                self.assertEqual(actual, revision)
+                manager = PluginManager(scope_key=str(home))
+                self.addCleanup(manager.unload)
+                manager.discover_and_load()
+                candidate = next(p for p in manager.list_plugins() if p['key'] == 'hermes-waypoint')
+                self.assertFalse(candidate['enabled'], candidate)
+                self.assertIsNone(self.registry.get_entry('mission_knowledge', scope=str(home)))
+                manager.unload()
+                save_plugin_setting('hermes-waypoint', ('binding',), dict(
+                    mode='adaptive', store=str(self.path), actor=home.name))
+                plugins_cmd.cmd_enable('hermes-waypoint', allow_tool_override=False)
+                manager.discover_and_load()
+                candidate = next(p for p in manager.list_plugins() if p['key'] == 'hermes-waypoint')
+                self.assertTrue(candidate['enabled'], candidate)
+                self.assertIsNone(candidate['error'], candidate)
+                self.assertEqual(candidate['version'], '0.1.0-alpha.1')
+                self.assertIsNotNone(manager.find_plugin_skill('hermes-waypoint:adaptive-exploration'))
+                managers.append(manager)
+            finally:
+                reset_hermes_home_override(token)
+        # Both registrations coexist while the ambient active home is neither.
+        # The real registry chooses scope; each closure retains its own binding.
+        barrier = threading.Barrier(2)
+
+        def contribute(home):
+            barrier.wait(timeout=10)
+            return json.loads(self.registry.dispatch('mission_knowledge', dict(
+                action='append', mission='shared', kind='evidence',
+                text=f'{home.name} excluded a cause', polarity='negative'), scope=str(home)))
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            replies = list(pool.map(contribute, homes))
+        self.assertTrue(all(reply['ok'] for reply in replies), replies)
+        self.assertEqual({row['author'] for row in store.page('shared')['records']}, {h.name for h in homes})
+        self.assertEqual(store.status('shared')['steps_used'], 2)
+        store.pause('shared', actor='operator', reason='New owner decision required')
+        for home in homes:
+            reply = json.loads(self.registry.dispatch('mission_knowledge', dict(
+                action='append', mission='shared', kind='assumption', text='Not yet'), scope=str(home)))
+            self.assertFalse(reply['ok'], reply)
+        store.resume('shared', actor='operator', reason='Approved remaining window', seconds=60)
+        before = store.export_markdown('shared')
+        for home, manager in zip(homes, managers):
+            token = set_hermes_home_override(home)
+            try:
+                manager.unload()
+                manager.discover_and_load()
+                reply = json.loads(self.registry.dispatch('mission_knowledge', dict(
+                    action='page', mission='shared'), scope=str(home)))
+                self.assertTrue(reply['ok'], reply)
+                self.assertEqual(reply['result']['total'], 2)
+                plugins_cmd.cmd_disable('hermes-waypoint')
+                manager.unload()
+                manager.discover_and_load()
+                self.assertIsNone(self.registry.get_entry('mission_knowledge', scope=str(home)))
+                self.assertIsNone(manager.find_plugin_skill('hermes-waypoint:adaptive-exploration'))
+                self.assertFalse(any(p.name in {'kanban.db', 'state.db'} for p in home.rglob('*')))
+            finally:
+                reset_hermes_home_override(token)
+        self.assertEqual(store.export_markdown('shared'), before)

@@ -67,7 +67,7 @@ class Application:
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("direct", "managed", "adaptive"))
-    parser.add_argument("--action", choices=(*ACTIONS, "initialize", "create", "cancel", "backup"))
+    parser.add_argument("--action", choices=(*ACTIONS, "initialize", "create", "cancel", "pause", "resume", "backup"))
     parser.add_argument("--mission")
     parser.add_argument("--payload", default="{}", help="explicit sanitized JSON, at most 16 KiB UTF-8")
     args = parser.parse_args(argv)
@@ -89,7 +89,7 @@ def main(argv=None):
             raise ValueError("initialize takes no payload or mission")
         store.initialize(store.path)
         result = "initialized independent mission knowledge store"
-    elif args.action in {"create", "cancel"}:
+    elif args.action in {"create", "cancel", "pause", "resume"}:
         if "actor" in payload:
             raise ValueError("actor is operator-bound")
         result = getattr(store, args.action)(args.mission, actor=app.actor, **payload)

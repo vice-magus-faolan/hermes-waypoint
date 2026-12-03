@@ -17,6 +17,7 @@ import time
 from contextlib import contextmanager
 
 APPLICATION_ID = 0x41434D31
+SCHEMA_VERSION = 2
 MAX_TEXT = 2000
 MAX_STEPS = 128
 MAX_SECONDS = 3600
@@ -29,7 +30,13 @@ CREATE TABLE missions (
  id TEXT PRIMARY KEY, owner TEXT NOT NULL, origin TEXT NOT NULL,
  goal TEXT NOT NULL, acceptance TEXT NOT NULL, created REAL NOT NULL,
  deadline REAL NOT NULL, step_budget INTEGER NOT NULL, steps_used INTEGER NOT NULL,
- cancelled TEXT);
+ cancelled TEXT, paused TEXT);
+CREATE TABLE grants (
+ mission TEXT NOT NULL REFERENCES missions(id), seq INTEGER NOT NULL,
+ actor TEXT NOT NULL, reason TEXT NOT NULL, created REAL NOT NULL,
+ seconds INTEGER NOT NULL, added_steps INTEGER NOT NULL,
+ deadline REAL NOT NULL, step_budget INTEGER NOT NULL,
+ PRIMARY KEY(mission,seq));
 CREATE TABLE records (
  mission TEXT NOT NULL REFERENCES missions(id), id TEXT NOT NULL,
  seq INTEGER NOT NULL, author TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL,
@@ -100,7 +107,8 @@ class Store:
         os.close(fd)
         db = sqlite3.connect(store.path)
         try:
-            db.executescript(f"PRAGMA application_id={APPLICATION_ID};\n{SCHEMA}")
+            db.executescript(f"PRAGMA application_id={APPLICATION_ID};\n"
+                             f"PRAGMA user_version={SCHEMA_VERSION};\n{SCHEMA}")
             db.commit()
         finally:
             db.close()
@@ -115,6 +123,8 @@ class Store:
         try:
             require(db.execute("PRAGMA application_id").fetchone()[0] == APPLICATION_ID,
                     "not a mission knowledge store")
+            require(db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION,
+                    "unsupported store version; use its matching source for recovery")
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield db
@@ -136,6 +146,7 @@ class Store:
     @staticmethod
     def _open(mission):
         require(mission["cancelled"] is None, "mission cancelled")
+        require(mission["paused"] is None, "mission paused")
         require(time.time() < mission["deadline"], "time budget exhausted")
         require(mission["steps_used"] < mission["step_budget"], "step budget exhausted")
 
@@ -154,9 +165,56 @@ class Store:
             require(db.execute("SELECT 1 FROM missions WHERE id=?", (mission,)).fetchone() is None,
                     "mission already exists")
             now = time.time()
-            db.execute("INSERT INTO missions VALUES(?,?,?,?,?,?,?,?,?,NULL)",
+            db.execute("INSERT INTO missions VALUES(?,?,?,?,?,?,?,?,?,NULL,NULL)",
                        (mission, actor, origin, goal, acceptance, now, now + seconds, steps, 0))
+            self._grant(db, mission, actor, origin, now, seconds, steps, now + seconds, steps)
         return mission
+
+    @staticmethod
+    def _grant(db, mission, actor, reason, now, seconds, added_steps, deadline, budget):
+        seq = db.execute("SELECT count(*) FROM grants WHERE mission=?", (mission,)).fetchone()[0]
+        require(seq < MAX_STEPS, "mission grant history cap reached")
+        db.execute("INSERT INTO grants VALUES(?,?,?,?,?,?,?,?,?)",
+                   (mission, seq, actor, reason, now, seconds, added_steps, deadline, budget))
+
+    def pause(self, mission, *, actor, reason):
+        """Operator-only suspension. Ending leases prevents late filing after resume."""
+        bounded(reason, 1, MAX_TEXT, "reason")
+        with self._db(True) as db:
+            current = self._mission(db, mission)
+            require(actor == current["owner"], "only mission owner may pause")
+            require(current["cancelled"] is None, "mission cancelled")
+            require(current["paused"] is None, "already paused")
+            db.execute("UPDATE missions SET paused=? WHERE id=?", (reason, mission))
+            db.execute("UPDATE reservations SET ended=?,outcome='paused' WHERE mission=? AND ended IS NULL",
+                       (time.time(), mission))
+
+    def resume(self, mission, *, actor, reason, seconds, additional_steps=0):
+        """Fresh finite owner grant; never reset expenditure or revive old tokens.
+
+        The lifetime ceiling stays 128 mutations, including all grants. This is
+        bounded exploration, not a model-token budget or a way around native caps.
+        """
+        bounded(reason, 1, MAX_TEXT, "reason")
+        integer(seconds, 1, MAX_SECONDS, "seconds")
+        integer(additional_steps, 0, MAX_STEPS, "additional steps")
+        with self._db(True) as db:
+            current = self._mission(db, mission)
+            require(actor == current["owner"], "only mission owner may resume")
+            require(current["cancelled"] is None, "mission cancelled")
+            now = time.time()
+            require(current["paused"] is not None or now >= current["deadline"]
+                    or current["steps_used"] >= current["step_budget"], "mission is still active")
+            budget = current["step_budget"] + additional_steps
+            require(current["steps_used"] < budget <= MAX_STEPS,
+                    "grant needs remaining steps within lifetime cap")
+            # A new window invalidates every old reservation, even if its TTL
+            # was extended by a backward wall-clock adjustment.
+            db.execute("UPDATE reservations SET ended=?,outcome='expired' WHERE mission=? AND ended IS NULL",
+                       (now, mission))
+            db.execute("UPDATE missions SET paused=NULL,deadline=?,step_budget=? WHERE id=?",
+                       (now + seconds, budget, mission))
+            self._grant(db, mission, actor, reason, now, seconds, additional_steps, now + seconds, budget)
 
     @staticmethod
     def _record(db, mission, record_id):
@@ -276,6 +334,7 @@ class Store:
             current["records"] = db.execute("SELECT count(*) FROM records WHERE mission=?", (mission,)).fetchone()[0]
             current["reservations"] = db.execute("SELECT count(*) FROM reservations WHERE mission=?", (mission,)).fetchone()[0]
             current["time_expired"] = time.time() >= current["deadline"]
+            current["grants"] = db.execute("SELECT count(*) FROM grants WHERE mission=?", (mission,)).fetchone()[0]
             return current
 
     def page(self, mission, *, offset=0, limit=10, kind=None):
@@ -309,11 +368,13 @@ class Store:
             rows = db.execute("SELECT * FROM records WHERE mission=? ORDER BY seq", (mission,)).fetchall()
             reservations = db.execute("SELECT * FROM reservations WHERE mission=? ORDER BY created,token",
                                       (mission,)).fetchall()
+            grants = db.execute("SELECT * FROM grants WHERE mission=? ORDER BY seq", (mission,)).fetchall()
             lines = [f"# Mission {mission}", f"Owner: {current['owner']}",
                      f"Origin: {current['origin']}", f"Goal: {current['goal']}",
                      f"Acceptance: {current['acceptance']}",
                      f"Steps: {current['steps_used']}/{current['step_budget']}; deadline: {current['deadline']}",
                      f"Cancellation: {current['cancelled']}",
+                     f"Suspension: {current['paused']}",
                      "Recorded evidence is not verified interpretation. Native task links grant no authority."]
             for row in rows:
                 lines.extend([f"\n## {row['id']} — {row['kind']} ({row['polarity']})",
@@ -322,6 +383,11 @@ class Store:
             lines.append("\n## Reservation history (not native claims)")
             for row in reservations:
                 lines.append(f"{row['intent']} / {row['author']} / expires {row['expires']} / {row['outcome'] or 'held'}")
+            lines.append("\n## Operator grant history")
+            for row in grants:
+                lines.append(f"{row['seq']} / {row['actor']} / at {row['created']} / {row['reason']} / "
+                             f"seconds {row['seconds']} / added steps {row['added_steps']} / "
+                             f"budget {row['step_budget']} / deadline {row['deadline']}")
             return "\n".join(lines) + "\n"
 
     def backup(self, destination):

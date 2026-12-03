@@ -1,17 +1,26 @@
 """Opt-in mission knowledge plugin. No hooks, prompt injection or task lifecycle."""
 import json
-import os
+from pathlib import Path
 
 
 def register(ctx):
-    # Bind once per registration. Never derive profile/path from model params or
-    # redirect Hermes home. Direct/managed register no schema and touch no state.
-    if os.environ.get("ADAPTIVE_MODE", "direct") != "adaptive":
+    # One profile-scoped snapshot, never ambient process environment or model
+    # arguments. Direct/managed register nothing and do not touch domain state.
+    binding = ctx.get_config("binding", {})
+    if not isinstance(binding, dict) or set(binding) - {"mode", "store", "actor"}:
+        raise ValueError("invalid Waypoint binding: expected mode, store and actor")
+    mode = binding.get("mode", "direct")
+    if mode not in {"direct", "managed", "adaptive"}:
+        raise ValueError("unknown Waypoint mode")
+    if mode != "adaptive":
         return
+    path = binding.get("store")
+    if not isinstance(path, str) or not Path(path).is_absolute():
+        raise ValueError("Waypoint binding.store must be an absolute dedicated store path")
     from .mission import ACTIONS, Application
 
-    app = Application(mode="adaptive", store_path=os.environ.get("ADAPTIVE_STORE"),
-                      actor=os.environ.get("ADAPTIVE_PROFILE"))
+    app = Application(mode="adaptive", store_path=binding.get("store"),
+                      actor=binding.get("actor"))
     app.store()  # validate binding only; no connection/initialization
     schema = {
         "name": "mission_knowledge",
@@ -42,3 +51,6 @@ def register(ctx):
             return json.dumps({"ok": False, "error": str(error)})
 
     ctx.register_tool(name="mission_knowledge", toolset="mission_knowledge", schema=schema, handler=handle)
+    ctx.register_skill("adaptive-exploration",
+                       Path(__file__).parent / "skills" / "adaptive-exploration" / "SKILL.md",
+                       description="Choose direct, managed or evidence-led adaptive work.")
