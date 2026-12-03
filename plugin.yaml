@@ -1,5 +1,5 @@
-name: adaptive-collaboration
+name: hermes-waypoint
 version: "0.1.0"
-description: Opt-in isolated mission knowledge, derived from Pwn Board
+description: Hermes Waypoint — opt-in mission knowledge, derived from Pwn Board
 provides_tools:
   - mission_knowledge
