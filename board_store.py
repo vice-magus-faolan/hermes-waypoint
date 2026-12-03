@@ -1,0 +1,337 @@
+"""Mission knowledge, not executable work ownership.
+
+Selected-primitives derivative of t4lus-sec/pwn-board board_store.py at
+7896f5e853ffca04dfd5f97a5b6a7a80eafee120 (MIT; see LICENSE/NOTICE.md).
+Adapted bounded validation, per-operation connections and IMMEDIATE transaction
+rollback pattern. No automatic evidence capture, native tasks or workflow.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import time
+from contextlib import contextmanager
+
+APPLICATION_ID = 0x41434D31
+MAX_TEXT = 2000
+MAX_STEPS = 128
+MAX_SECONDS = 3600
+KINDS = {"evidence", "fact", "assumption", "intent", "hint", "challenge", "supersession"}
+NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}\Z")
+REF_RE = re.compile(r"r_[a-f0-9]{32}\Z")
+TASK_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}/t_[a-f0-9]{8,32}\Z")
+SCHEMA = """
+CREATE TABLE missions (
+ id TEXT PRIMARY KEY, owner TEXT NOT NULL, origin TEXT NOT NULL,
+ goal TEXT NOT NULL, acceptance TEXT NOT NULL, created REAL NOT NULL,
+ deadline REAL NOT NULL, step_budget INTEGER NOT NULL, steps_used INTEGER NOT NULL,
+ cancelled TEXT);
+CREATE TABLE records (
+ mission TEXT NOT NULL REFERENCES missions(id), id TEXT NOT NULL,
+ seq INTEGER NOT NULL, author TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL,
+ refs TEXT NOT NULL, polarity TEXT NOT NULL, native_task TEXT, created REAL NOT NULL,
+ PRIMARY KEY(mission,id), UNIQUE(mission,seq));
+CREATE TABLE reservations (
+ mission TEXT NOT NULL, intent TEXT NOT NULL, token TEXT NOT NULL UNIQUE,
+ author TEXT NOT NULL, expires REAL NOT NULL, created REAL NOT NULL,
+ ended REAL, outcome TEXT,
+ FOREIGN KEY(mission,intent) REFERENCES records(mission,id));
+CREATE UNIQUE INDEX active_reservation ON reservations(mission,intent) WHERE ended IS NULL;
+CREATE INDEX reservation_history ON reservations(mission,created);
+"""
+
+
+class Refused(ValueError):
+    """Invalid knowledge request or exhausted exploration, not a native denial."""
+
+
+def require(condition, message):
+    if not condition:
+        raise Refused(message)
+
+
+def bounded(value, low, high, what):
+    # Unlike upstream, do not coerce arbitrary objects into evidence text.
+    require(isinstance(value, str), f"{what} must be text")
+    require(low <= len(value) <= high, f"{what} must have {low}..{high} characters")
+    require(all(c.isprintable() or c == "\n" for c in value), f"invalid {what}")
+    return value
+
+
+def valid_name(value):
+    require(isinstance(value, str) and NAME_RE.fullmatch(value), "invalid name")
+    return value
+
+
+def integer(value, low, high, what):
+    require(type(value) is int and low <= value <= high, f"invalid {what}")
+    return value
+
+
+def _path(value):
+    path = Path(value).expanduser().resolve()
+    require(path.name == "mission-knowledge.sqlite3", "use a dedicated mission-knowledge.sqlite3 file")
+    return path
+
+
+class Store:
+    """An operator-bound domain store. Binding itself never creates files.
+
+    Actor names are attribution, not authentication. Same-UID peers can alter
+    this store; it is not an access-control boundary or an executable queue.
+    """
+
+    def __init__(self, path):
+        self.path = _path(path)
+
+    @classmethod
+    def initialize(cls, path):
+        """Explicit operator setup, exclusively creating a NEW domain database.
+
+        Never adopt/migrate an existing SQLite file or initialize native state.
+        The parent directory must already exist and be operator-owned.
+        """
+        store = cls(path)
+        fd = os.open(store.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(fd)
+        db = sqlite3.connect(store.path)
+        try:
+            db.executescript(f"PRAGMA application_id={APPLICATION_ID};\n{SCHEMA}")
+            db.commit()
+        finally:
+            db.close()
+        return store
+
+    @contextmanager
+    def _db(self, write=False):
+        # mode=rw never creates a missing file. Check application identity BEFORE
+        # any transaction; an arbitrary/native database is never adopted.
+        db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=5)
+        db.row_factory = sqlite3.Row
+        try:
+            require(db.execute("PRAGMA application_id").fetchone()[0] == APPLICATION_ID,
+                    "not a mission knowledge store")
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield db
+            db.commit()
+        except BaseException:
+            if db.in_transaction:
+                db.rollback()
+            raise
+        finally:
+            db.close()
+
+    @staticmethod
+    def _mission(db, mission):
+        valid_name(mission)
+        row = db.execute("SELECT * FROM missions WHERE id=?", (mission,)).fetchone()
+        require(row is not None, "unknown mission")
+        return dict(row)
+
+    @staticmethod
+    def _open(mission):
+        require(mission["cancelled"] is None, "mission cancelled")
+        require(time.time() < mission["deadline"], "time budget exhausted")
+        require(mission["steps_used"] < mission["step_budget"], "step budget exhausted")
+
+    @staticmethod
+    def _spend(db, mission):
+        db.execute("UPDATE missions SET steps_used=steps_used+1 WHERE id=?", (mission,))
+
+    def create(self, mission, *, actor, origin, goal, acceptance, steps=60, seconds=600):
+        valid_name(mission)
+        valid_name(actor)
+        for label, value in (("origin", origin), ("goal", goal), ("acceptance", acceptance)):
+            bounded(value, 1, MAX_TEXT, label)
+        integer(steps, 1, MAX_STEPS, "steps")
+        integer(seconds, 1, MAX_SECONDS, "seconds")
+        with self._db(True) as db:
+            require(db.execute("SELECT 1 FROM missions WHERE id=?", (mission,)).fetchone() is None,
+                    "mission already exists")
+            now = time.time()
+            db.execute("INSERT INTO missions VALUES(?,?,?,?,?,?,?,?,?,NULL)",
+                       (mission, actor, origin, goal, acceptance, now, now + seconds, steps, 0))
+        return mission
+
+    @staticmethod
+    def _record(db, mission, record_id):
+        require(isinstance(record_id, str) and REF_RE.fullmatch(record_id), "invalid record ID")
+        row = db.execute("SELECT * FROM records WHERE mission=? AND id=?",
+                         (mission, record_id)).fetchone()
+        require(row is not None, "unknown or cross-mission reference")
+        result = dict(row)
+        result["refs"] = json.loads(result["refs"])
+        return result
+
+    def _prepare(self, db, mission, actor, kind, text, refs, polarity, native_task):
+        valid_name(actor)
+        require(isinstance(kind, str) and kind in KINDS, "unknown kind")
+        bounded(text, 1, MAX_TEXT, "text")
+        require(isinstance(refs, (list, tuple)) and len(refs) <= 16, "invalid references")
+        require(all(isinstance(ref, str) for ref in refs), "invalid reference")
+        require(len(set(refs)) == len(refs), "duplicate reference")
+        previous = [self._record(db, mission["id"], ref) for ref in refs]
+        require(isinstance(polarity, str) and polarity in {"positive", "negative", "unknown"},
+                "invalid polarity")
+        self._relationships(mission, actor, kind, previous, native_task)
+        return {"mission": mission["id"], "id": "r_" + secrets.token_hex(16),
+                "author": actor, "kind": kind, "text": text, "refs": list(refs),
+                "polarity": polarity, "native_task": native_task, "created": time.time()}
+
+    @staticmethod
+    def _relationships(mission, actor, kind, previous, native_task):
+        evidence = any(row["kind"] == "evidence" for row in previous)
+        if kind == "fact":
+            require(evidence, "fact requires recorded evidence, not proof of interpretation")
+        if kind == "challenge":
+            require(evidence and any(row["kind"] != "evidence" for row in previous),
+                    "challenge requires target and evidence")
+        if kind == "supersession":
+            require(bool(previous), "supersession requires prior record")
+        if kind == "hint":
+            require(actor == mission["owner"], "only mission owner may leave operator hints")
+        if kind == "intent":
+            require(native_task is None or isinstance(native_task, str) and TASK_RE.fullmatch(native_task),
+                    "invalid native task reference")
+        else:
+            require(native_task is None, "only intent may reference a native task")
+
+    @staticmethod
+    def _insert(db, record):
+        seq = db.execute("SELECT count(*) FROM records WHERE mission=?", (record["mission"],)).fetchone()[0]
+        db.execute("INSERT INTO records VALUES(?,?,?,?,?,?,?,?,?,?)",
+                   (record["mission"], record["id"], seq, record["author"], record["kind"],
+                    record["text"], json.dumps(record["refs"]), record["polarity"],
+                    record["native_task"], record["created"]))
+        return record["id"]
+
+    def append(self, mission, *, actor, kind, text, refs=(), polarity="unknown", native_task=None):
+        with self._db(True) as db:
+            current = self._mission(db, mission)
+            self._open(current)
+            record = self._prepare(db, current, actor, kind, text, refs, polarity, native_task)
+            result = self._insert(db, record)
+            self._spend(db, mission)
+            return result
+
+    def reserve(self, mission, intent, *, actor, ttl=60):
+        """Atomic investigation reservation, NOT a native task/workspace claim."""
+        valid_name(actor)
+        integer(ttl, 1, 300, "lease ttl")
+        with self._db(True) as db:
+            current = self._mission(db, mission)
+            self._open(current)
+            require(self._record(db, mission, intent)["kind"] == "intent", "reserve an intent")
+            now = time.time()
+            held = db.execute("SELECT * FROM reservations WHERE mission=? AND intent=? AND ended IS NULL",
+                              (mission, intent)).fetchone()
+            if held is not None:
+                require(held["expires"] <= now, "already reserved")
+                db.execute("UPDATE reservations SET ended=?,outcome='expired' WHERE token=?",
+                           (now, held["token"]))
+            token = secrets.token_hex(16)
+            expires = min(now + ttl, current["deadline"])
+            db.execute("INSERT INTO reservations VALUES(?,?,?,?,?,?,NULL,NULL)",
+                       (mission, intent, token, actor, expires, now))
+            self._spend(db, mission)
+            return {"token": token, "expires": expires, "intent": intent, "author": actor}
+
+    def finish(self, mission, intent, *, actor, token, text, polarity="unknown", refs=()):
+        """File sanitized evidence only while holding the current unexpired token."""
+        with self._db(True) as db:
+            current = self._mission(db, mission)
+            self._open(current)
+            held = db.execute("SELECT * FROM reservations WHERE mission=? AND intent=? AND ended IS NULL",
+                              (mission, intent)).fetchone()
+            require(held is not None and held["author"] == actor and held["token"] == token
+                    and held["expires"] > time.time(), "stale or foreign reservation")
+            require(isinstance(refs, (list, tuple)), "invalid references")
+            record = self._prepare(db, current, actor, "evidence", text,
+                                   [intent, *refs], polarity, None)
+            result = self._insert(db, record)
+            db.execute("UPDATE reservations SET ended=?,outcome='filed' WHERE token=?",
+                       (time.time(), token))
+            self._spend(db, mission)
+            return result
+
+    def cancel(self, mission, *, actor, reason):
+        bounded(reason, 1, MAX_TEXT, "reason")
+        with self._db(True) as db:
+            current = self._mission(db, mission)
+            require(actor == current["owner"], "only mission owner may cancel")
+            require(current["cancelled"] is None, "already cancelled")
+            # Cancellation does not spend exploration allowance, including at cap.
+            db.execute("UPDATE missions SET cancelled=? WHERE id=?", (reason, mission))
+            db.execute("UPDATE reservations SET ended=?,outcome='cancelled' WHERE mission=? AND ended IS NULL",
+                       (time.time(), mission))
+
+    def status(self, mission):
+        with self._db() as db:
+            current = self._mission(db, mission)
+            current["records"] = db.execute("SELECT count(*) FROM records WHERE mission=?", (mission,)).fetchone()[0]
+            current["reservations"] = db.execute("SELECT count(*) FROM reservations WHERE mission=?", (mission,)).fetchone()[0]
+            current["time_expired"] = time.time() >= current["deadline"]
+            return current
+
+    def page(self, mission, *, offset=0, limit=10, kind=None):
+        integer(offset, 0, MAX_STEPS, "offset")
+        integer(limit, 1, 20, "limit")
+        require(kind is None or isinstance(kind, str) and kind in KINDS, "unknown kind")
+        with self._db() as db:
+            self._mission(db, mission)
+            condition = "mission=?" + (" AND kind=?" if kind else "")
+            args = (mission, kind) if kind else (mission,)
+            total = db.execute(f"SELECT count(*) FROM records WHERE {condition}", args).fetchone()[0]
+            rows = db.execute(f"SELECT id FROM records WHERE {condition} ORDER BY seq LIMIT ? OFFSET ?",
+                              (*args, limit, offset)).fetchall()
+            records = [self._record(db, mission, row["id"]) for row in rows]
+            for record in records:
+                record["text_omitted_chars"] = max(0, len(record["text"]) - 160)
+                record["text"] = record["text"][:160]
+            following = offset + len(records)
+            return {"total": total, "offset": offset, "returned": len(records),
+                    "omitted": total - len(records),
+                    "next_offset": following if following < total else None, "records": records}
+
+    def detail(self, mission, record_id):
+        with self._db() as db:
+            self._mission(db, mission)
+            return self._record(db, mission, record_id)
+
+    def export_markdown(self, mission):
+        with self._db() as db:
+            current = self._mission(db, mission)
+            rows = db.execute("SELECT * FROM records WHERE mission=? ORDER BY seq", (mission,)).fetchall()
+            reservations = db.execute("SELECT * FROM reservations WHERE mission=? ORDER BY created,token",
+                                      (mission,)).fetchall()
+            lines = [f"# Mission {mission}", f"Owner: {current['owner']}",
+                     f"Origin: {current['origin']}", f"Goal: {current['goal']}",
+                     f"Acceptance: {current['acceptance']}",
+                     f"Steps: {current['steps_used']}/{current['step_budget']}; deadline: {current['deadline']}",
+                     f"Cancellation: {current['cancelled']}",
+                     "Recorded evidence is not verified interpretation. Native task links grant no authority."]
+            for row in rows:
+                lines.extend([f"\n## {row['id']} — {row['kind']} ({row['polarity']})",
+                              f"Author: {row['author']}; native task: {row['native_task']}",
+                              f"References: {row['refs']}", row['text']])
+            lines.append("\n## Reservation history (not native claims)")
+            for row in reservations:
+                lines.append(f"{row['intent']} / {row['author']} / expires {row['expires']} / {row['outcome'] or 'held'}")
+            return "\n".join(lines) + "\n"
+
+    def backup(self, destination):
+        """Operator-only consistent whole-store backup; never overwrite a target."""
+        destination = Path(destination).resolve()
+        fd = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(fd)
+        with self._db() as source:
+            target = sqlite3.connect(destination)
+            try:
+                source.backup(target)
+            finally:
+                target.close()
