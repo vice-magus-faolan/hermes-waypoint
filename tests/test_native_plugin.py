@@ -151,9 +151,20 @@ class NativePluginTests(unittest.TestCase):
         # it does not fake install by copying into plugins/.
         fixture = self.root / 'source' / 'hermes-waypoint'
         fixture.mkdir(parents=True)
-        for name in ('__init__.py', 'plugin.yaml', 'mission.py', 'board_store.py', 'LICENSE'):
-            shutil.copyfile(ROOT / name, fixture / name)
-        shutil.copytree(ROOT / 'skills', fixture / 'skills')
+        # Exercise the complete declared shipping tree, including native scan
+        # of docs/verification inputs, without copying ignored recovery files.
+        inputs = (
+            '__init__.py', 'plugin.yaml', 'mission.py', 'board_store.py',
+            'LICENSE', 'NOTICE.md', 'README.md', 'OPERATIONS.md',
+            'skills/adaptive-exploration/SKILL.md',
+            'tests/test_mission.py', 'tests/test_native_plugin.py',
+            'tests/test_continuation.py', 'tests/Dockerfile',
+            'scripts/verify.sh', 'scripts/verify-docker.sh', '.github/workflows/tests.yml',
+        )
+        for name in inputs:
+            target = fixture / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / name, target)
         for args in (['init', '-q'], ['add', '.'],
                      ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
                       'commit', '-qm', 'Selected candidate fixture']):

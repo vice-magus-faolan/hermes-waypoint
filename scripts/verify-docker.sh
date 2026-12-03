@@ -31,6 +31,8 @@ cleanup() {
     exit "$failed"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 # Build is a separate online step. This invocation cannot acquire dependencies.
 docker run --rm --name "$name" --network none --label "$label" \
     --tmpfs /scratch:rw,mode=1777 \

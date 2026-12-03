@@ -11,18 +11,21 @@ permissions:
 jobs:
   standalone-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    env:
-      PYTHONDONTWRITEBYTECODE: "1"
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: "3.14"
-      # One shared component: every change has the full-suite impact set.
-      # Native integration is opt-in on an already bootstrapped Hermes, not
-      # silently replaced by a fake runtime or installed on this stdlib runner.
-      - name: Canonical standalone suite
-        run: python3 -m unittest discover -s tests -v
+      # One shared component; CI/runtime changes also require the full suite.
+      # Export only committed inputs, never ignored files or runner credentials.
+      - name: Select committed source
+        run: |
+          umask 022
+          mkdir "$RUNNER_TEMP/waypoint-source"
+          git -c tar.umask=0022 archive HEAD | tar -x -C "$RUNNER_TEMP/waypoint-source"
+      - name: Build locked official Hermes runtime
+        run: docker build -t hermes-waypoint-tests:0.23.3 - < tests/Dockerfile
+      - name: Native validation and complete product suite
+        env:
+          WAYPOINT_TEST_PROJECT: waypoint-ci-${{ github.run_id }}-${{ github.run_attempt }}
+        run: bash scripts/verify-docker.sh "$RUNNER_TEMP/waypoint-source"
