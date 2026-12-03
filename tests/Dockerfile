@@ -9,6 +9,12 @@ RUN python -m pm.build_env --source /opt/hermes --export-requirements /opt/requi
     && python -m pm.build_env --source /opt/hermes --requirements /opt/requirements.txt \
        --lock /opt/hermes/uv.lock --out /opt/runtime --cache /opt/hermes/uv-cache \
     && ln -s /opt/runtime /opt/hermes/.venv
+# Native enable builds Hermes in isolation, even for a dependency-free plugin.
+# Prepare its pinned pyproject build requirements in PM's payload seed cache;
+# pm.packages seeds this into each fresh home's writable operation cache.
+# This preparation environment is never selected or placed on the test PATH.
+RUN python -m pm.build_env --requirement setuptools==84.1.0 --requirement wheel==0.48.0 \
+    --out /opt/build-backend --cache /opt/hermes/uv-cache
 RUN chown -R 65532:65532 /opt/hermes
 ENV PATH="/opt/runtime/bin:$PATH" \
     PYTHONPATH=/opt/hermes PYTHONDONTWRITEBYTECODE=1 \
