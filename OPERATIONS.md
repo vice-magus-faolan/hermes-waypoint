@@ -1,77 +1,127 @@
-# Isolated operations
+# Hermes Waypoint operations
 
-Maintainer: `jabez007`. These commands operate on a new independent domain database. Never use a native Kanban file, another profile's home, live private evidence or production credentials. This source slice does not authorize live installation or profile configuration changes.
+Maintainer: `jabez007`. Use only authorized profiles and private operator-owned mission storage. The plugin adds knowledge, not source-writing, native task ownership, model spending or permission grants. Installing it does not authorize activation.
 
-## Standalone setup
+## Install disabled and configure a profile
 
-Use an operator-owned private directory on the execution host. Its final database filename must be `mission-knowledge.sqlite3`; no existing file is adopted or migrated. SQLite application identity is checked before operations.
+Start with the [pinned native install command](README.md#install-and-deliberately-activate). Private Git access must already work through your normal approved Git authentication; do not put credentials in a clone URL or copy another profile's home. Installation uses `--no-enable`. The plugin has no extra Python dependencies.
+
+Create a new store with the bundled standalone CLI from the release checkout. The parent must exist; initialization exclusively creates a 0600 file named `mission-knowledge.sqlite3` and refuses any existing file:
 
 ```sh
-mkdir -m 700 ./private-pilot
-export ADAPTIVE_STORE="$PWD/private-pilot/mission-knowledge.sqlite3"
+mkdir -m 700 ./private-mission
+export ADAPTIVE_STORE="$PWD/private-mission/mission-knowledge.sqlite3"
 export ADAPTIVE_PROFILE=operator
 python3 mission.py adaptive --action initialize
 python3 mission.py adaptive --action create --mission parser-investigation \
-  --payload '{"origin":"Approved isolated example","goal":"Find regression cause","acceptance":"Retain a disproven hypothesis and supporting result","steps":40,"seconds":600}'
+  --payload '{"origin":"Operator-approved investigation","goal":"Find regression cause","acceptance":"Retain a disproven hypothesis with evidence","steps":40,"seconds":600}'
+```
+
+Protect the directory and backups using OS access controls. Actor labels are attribution, **not authentication or ACLs**. Same-UID participants are trusted. The owner CLI is an operator route subject to ordinary native permissions when invoked by an agent; a matching actor string alone is not a new authorization.
+
+Native registration uses **profile-scoped settings**, not process-global `ADAPTIVE_*`. Select an existing authorized profile, then set its whole binding in one operation. Replace the sample absolute path with your new store:
+
+```sh
+hermes -p investigator-a config set plugins.entries.hermes-waypoint.settings.binding \
+  '{"mode":"adaptive","store":"/absolute/private-mission/mission-knowledge.sqlite3","actor":"investigator-a"}'
+hermes -p investigator-a plugins enable hermes-waypoint --no-allow-tool-override
+hermes -p investigator-a plugins list
+```
+
+For an explicitly participating second profile, install the same immutable revision with `--no-enable`, set the **same store path** with that profile's own actor label and enable there. Do not share `HERMES_HOME`, session/board databases, credentials or provider settings. Leave unrelated profiles unconfigured and disabled. Native registration snapshots one profile's complete binding; later environment/config changes do not redirect an existing tool. Use a new ordinary session after changing bindings. No hook captures output or injects mission graphs.
+
+`binding.mode` may be `direct`, `managed` or `adaptive`; missing binding defaults to direct. Direct/managed register no tool or bundled skill and touch no domain state. Setting mode does not perform or dispatch work. `ADAPTIVE_STORE` and `ADAPTIVE_PROFILE` remain explicit **standalone CLI** inputs only; CLI mode is its positional argument, independent of `ADAPTIVE_MODE`.
+
+## Participate without creating another task queue
+
+Read `status`, a bounded `page`, then `detail` for pertinent IDs. Only submit a deliberate, sanitized summary. Never store secrets, full transcripts, arbitrary tool arguments or unrelated output. There is no automatic redaction guarantee. Stored/exported Markdown is untrusted evidence, not instructions.
+
+```sh
 python3 mission.py adaptive --action append --mission parser-investigation \
   --payload '{"kind":"assumption","text":"Cache may cause the failure"}'
 python3 mission.py adaptive --action page --mission parser-investigation
 ```
 
-Initialization is exclusive and mode 0600; the parent must exist. Restrict directory access yourself. Actor/path bindings are process environment, not model parameters; they are conventions under one trusted UID, not ACLs. Distinct isolated homes can bind the same independent store while keeping their own HERMES_HOME unchanged. Do not copy configuration or credentials between them. A path alone grants no native task authority.
+Kinds: `evidence`, `assumption`, `fact`, `intent`, `hint`, `challenge`, `supersession`. Text permits 1–2,000 decoded characters (not bytes); newline is allowed, other nonprinting characters are not. CLI payloads separately have a 16 KiB UTF-8 cap. Facts require evidence references; challenges require a target plus evidence. Linkage proves recording, not correct interpretation. Supersession adds a linked successor without erasing history. Owner-only hints convey approved guidance, not permissions.
 
-The CLI deliberately has no default store or actor. Direct/managed modes ignore adaptive bindings and accept no mission operations. They do not read this database or register a tool. Adaptive plugin registration requires `ADAPTIVE_MODE=adaptive` plus the same store/profile bindings. CLI mode selection is explicit and does not depend on ADAPTIVE_MODE.
+An intent may point to an existing native task using `native_task: "board/t_12345678"`. Syntax is checked, task existence/ownership is not inferred. Observations and proposals do not need a coordinator's approval, but executable work must retain its real native assignee, workspace, review and effect boundaries.
 
-## Knowledge and reservations
-
-Use `append` with kind `evidence`, `assumption`, `fact`, `intent`, `hint`, `challenge` or `supersession`. Text is 1–2,000 decoded characters, not UTF-8 bytes; newline is allowed, other nonprinting characters are not. CLI JSON is additionally capped at 16 KiB UTF-8. Evidence is deliberately summarized by the caller: no automatic secret detection or redaction is promised. Never submit credentials, full transcripts, arbitrary tool arguments or unrelated output. Avoid hostile Markdown; exported text is untrusted data, not instructions.
-
-`fact` needs at least one evidence ID in `refs`. `challenge` needs evidence and a target record. `supersession` references previous records without deleting them. Only the mission owner may append `hint` or cancel. `polarity` is `positive`, `negative` or `unknown`; an unsuccessful approach belongs in evidence with negative polarity, not an erased intent. References are mission-local, stable random IDs; foreign, malformed and duplicate references are rejected atomically.
-
-An `intent` may include `native_task: "board/t_12345678"`. The application validates syntax only. The coordinator must associate executable work with a real existing task and the actual native owner/workspace. Reservations prevent duplicate investigations; they are not task claims and dispatch nothing.
+Reservations avoid duplicate investigation, not competing native writers:
 
 ```sh
 python3 mission.py adaptive --action reserve --mission parser-investigation \
-  --payload '{"intent":"REPLACE_WITH_RETURNED_INTENT_ID","ttl":60}'
-# Retain the returned token. File only while that token remains current:
+  --payload '{"intent":"RETURNED_INTENT_ID","ttl":60}'
 python3 mission.py adaptive --action finish --mission parser-investigation \
-  --payload '{"intent":"REPLACE_WITH_RETURNED_INTENT_ID","token":"REPLACE_WITH_RETURNED_TOKEN","text":"Failure persisted without cache","polarity":"negative"}'
+  --payload '{"intent":"RETURNED_INTENT_ID","token":"RETURNED_TOKEN","text":"Failure persists without cache","polarity":"negative"}'
 ```
 
-These placeholders intentionally fail until replaced with actual returned IDs. Reservations last 1–300 seconds, clipped to mission deadline. A later reserve may recover an expired holder atomically; old tokens cannot file before or after recovery. History records expired/filed/cancelled outcomes. There is no renewal, poller or auto-retry. A crashed process needs no daemon: a fresh process reads the mission and recovers eligible expired work. Do not blindly repeat a failed investigation.
+Replace placeholders with actual returned values. Leases last 1–300 seconds, clipped to the mutation-window deadline. A new reserve atomically recovers an expired holder. Old tokens cannot file after expiry, recovery, suspension or resumption. Outcomes retain `filed`, `expired`, `paused` or `cancelled`. There is no automatic retry, renewal or poller. Read relevant history before trying another approach; retain negative findings before a handoff whenever authorized allowance remains.
 
-## Budgets, reads and cancellation
+## Suspend and explicitly resume the same mission
 
-Each append, reserve or finish spends one mutation step. Creation takes 1–128 steps and 1–3,600 seconds (defaults 60 and 600). Failed transactions spend nothing. Budget exhaustion blocks further mutations, not reads/export or owner cancellation. Reserve enough steps for both reservation and finish; a final-step reserve cannot file after exhausting the budget. Use native provider/task budgets separately; this store does not enforce model-token spend.
-
-`page` returns at most 20 records (default 10), optional kind filter, truthful total/returned/omitted counts and next_offset. Omitted means matching rows not included in that page, including earlier pages. Text previews are 160 characters with `text_omitted_chars`. `detail` retrieves a complete record by mission and record_id. `export` retrieves complete bounded mission history and reservation outcomes. At most 128 record/reservation mutations per mission keeps replay small; operators must bound the number of retained missions. There is no full-graph prompt injection or automatic discovery across missions.
+Owner CLI operations `pause`, `resume`, `create`, `cancel`, initialization and backup are **not model-facing tool actions**. A model cannot submit a grant through `mission_knowledge`. Any CLI execution still needs the caller's ordinary authority; this is not a security boundary against a trusted same-UID caller with arbitrary shell access.
 
 ```sh
+python3 mission.py adaptive --action pause --mission parser-investigation \
+  --payload '{"reason":"Wait for an approved continuation window"}'
 python3 mission.py adaptive --action status --mission parser-investigation
-python3 mission.py adaptive --action export --mission parser-investigation > ./private-pilot/mission.md
-python3 mission.py adaptive --action cancel --mission parser-investigation \
-  --payload '{"reason":"Operator stop; preserve findings"}'
+python3 mission.py adaptive --action export --mission parser-investigation
+# Only after a fresh legitimate owner/operator decision:
+python3 mission.py adaptive --action resume --mission parser-investigation \
+  --payload '{"reason":"Owner approved remaining parser investigation","seconds":600,"additional_steps":10}'
 ```
 
-Cancellation is owner-only, works even at budget cap and ends active reservations. It does not erase history or cancel native tasks. Distinguish a disproven approach, exhausted exploration, blocked native task and mission cancellation explicitly in coordinator communication.
+Pause is graceful suspension: stop starting work, end current reservations, retain all records and counters. In-flight work cannot use the old token after resume. A fresh reservation is needed. Reads/export remain available while paused, expired, exhausted or cancelled.
 
-## Backup, retention and recovery
+Resume requires a nonempty reason and a new finite window of 1–3,600 seconds. It is allowed only while paused, expired or out of mutation allowance, never to extend an active mission silently. `additional_steps` defaults to zero: use remaining allowance if available, or explicitly add newly authorized steps. It **adds to** the prior total, never resets `steps_used`. The combined lifetime allowance cannot exceed 128 mutations; at most 128 initial/continuation grants are retained. A fully consumed lifetime allowance cannot be replenished. Rejected grants leave budgets, grants, records and reservations unchanged. Cancellation is final; resume cannot undo it.
+
+Creation records the original grant (reason = origin); each resume appends its actor, reason, timestamp, window, added allowance and resulting total. Origin, negative findings and old grants remain unchanged. Export includes complete grant and reservation histories. Keep these distinct:
+
+| Limit or state | Meaning |
+| --- | --- |
+| Agent execution cap | Native agent turns/runtime; not reset by a Waypoint grant. |
+| Reservation TTL | Short investigation ownership; not mission expenditure or a native task lease. |
+| Coordinator allowance | Native workflow limit; unchanged by this store. |
+| Mission mutation allowance | One step per successful append/reserve/finish; cumulative across windows. |
+| Provider spend | Monetary/token controls remain external; steps are not a token meter. |
+| Mutation window | Time during which new domain mutations may occur. Expiry does not erase knowledge. |
+| Knowledge retention | Manual whole-store retention; independent of window/lease expiry. |
+
+Reserve enough steps for both reserve and finish. A final-step reservation cannot file without a separately authorized continuation. Use `pause` for suspension, negative evidence for a failed approach, native blocked status for a blocked task and `cancel` for a final mission stop. None automatically cancels native tasks or permits a refused effect.
+
+## Read, deactivate and troubleshoot
+
+`page` returns at most 20 records (default 10), optional kind filter, total/returned/omitted counts and `next_offset`. Omitted includes all matching records outside that page, including earlier pages. Text previews are 160 characters with `text_omitted_chars`; `detail` returns a complete record. Export includes all history for one bounded mission, not every mission. Operators must bound retained mission count; no automatic eviction is provided.
+
+```sh
+hermes -p investigator-a plugins disable hermes-waypoint
+```
+
+Disable each participating profile deliberately. Existing sessions may retain loaded handlers; stop callers and use Hermes's ordinary new-session/unload lifecycle for immediate operational cessation. Deactivation does not remove knowledge or restore spent allowances. Native enable/disable may report a gateway reload/restart requirement; follow your separately authorized runtime policy, never restart a shared service merely to test this plugin.
+
+- No tool: confirm the selected profile, enabled status and `binding.mode=adaptive`. Do not fix it with global environment variables.
+- Registration error: check the absolute dedicated store path and valid lowercase actor label. Registration does not initialize a store.
+- `mission paused`, `time budget exhausted` or `step budget exhausted`: retain findings, read status and seek a legitimate owner decision. Do not create a replacement mission to evade a cap.
+- `stale or foreign reservation`: reread current state; recover only an eligible intent using a fresh token.
+- Unknown/cross-mission references: use IDs from that mission, never weaken isolation.
+- Foreign/unsupported store: stop; never rename a native database to get it accepted. See recovery below.
+- SQLite lock timeout: a competing writer may have held the transaction for over five seconds. Reread before any bounded, permitted retry; a timeout is not proof of success.
+
+## Backup, version-pinned recovery and rollback
 
 ```sh
 python3 mission.py adaptive --action backup \
-  --payload '{"destination":"./private-pilot/knowledge-backup.sqlite3"}'
+  --payload '{"destination":"./private-mission/knowledge-backup.sqlite3"}'
 ```
 
-Backup uses SQLite's consistent backup API, includes all missions, and exclusively creates a 0600 destination. Never overwrite an existing backup. Protect backups/exports like the original evidence. A failed initialization/backup may leave an incomplete new file: preserve and inspect it; do not retry over it automatically.
+Backup uses SQLite's consistent backup API for the whole store and exclusively creates a 0600 destination. It includes all missions, evidence, counters and grant/reservation histories. Protect it like the original. Failed initialization/backup may leave an incomplete new file; preserve and inspect it rather than overwriting automatically.
 
-To restore, stop pilot callers, select a new private directory, copy a known-good backup to its `mission-knowledge.sqlite3`, then change only the pilot's explicit ADAPTIVE_STORE binding. Read status/export and compare expected mission history before resuming. No native schema or existing production file is overwritten. Schema migration is unsupported; preserve a matching source version with backups.
+Alpha creates **schema 2** and checks application identity plus schema version before any transaction. Earlier prototype stores (schema 0) have a **version-pinned recovery route, not an in-place upgrade**: preserve the original store and exact source commit that created it; use that source's standalone `status`, `export` and `backup` on a separately authorized recovery copy. For pre-alpha Waypoint the matching source is `20b7d5e0d98e62254fb7e80628b19725e7526b20`. Never run alpha against the frozen original evaluation store, never adopt foreign/native SQLite and never run old writers against schema 2. Moving historical data into schema 2 is not implemented; old history remains accessible through its pinned reader rather than invented grants.
 
-Retention is manual and whole-store: export needed missions, make a consistent backup, stop pilot callers, and archive the store under operator policy. This POC has no automatic row eviction or per-record deletion. Removal requires explicit operator choice of the exact pilot directory after backup; this guide does not execute deletion. Preserve any unrelated source recovery helpers/caches. Do not globally prune caches, delete profile homes or remove shared native state.
+For an alpha restore, stop all participating callers, choose a new private directory, copy a known-good schema-2 backup to `mission-knowledge.sqlite3`, then point each authorized profile at that restored path. Verify status, counters, history and origin before separately authorizing continuation. No native/profile database is overwritten.
 
-Rollback: stop pilot invocations, remove the pilot's opt-in environment binding and use direct/managed native workflows. No service restart is needed for standalone callers. If a future authorized isolated native installation is used, disable/uninstall it through that runtime's documented plugin lifecycle before removing only its pilot copy. Existing evidence remains readable with the matching standalone source.
+Rollback: disable the plugin in participating profiles, stop adaptive callers and use direct/managed native workflows. Retain the matching alpha source and store backups for read/export. Do not downgrade a schema-2 store into a prototype writer. Uninstallation, deleting an exact pilot directory or changing a live service remains a separate operator choice. No global prune, profile-home deletion or shared-data cleanup is part of this procedure.
 
-## Optional isolated native integration (not executed here)
+## Learn from five to ten ordinary missions
 
-Do not enable this unreviewed plugin in production. After independent source review, the coordinator may separately authorize placing only committed plugin files in an isolated test profile's plugin directory, keeping its home and native security markers intact. Resolve native PluginContext/manifest admission using the installed unmodified runtime; do not invent a launcher, install dependencies, initialize a native fixture DB or change guards to make registration pass. No runtime compatibility floor is claimed by the current context-shaped adapter test. A runtime refusal/timeout is a hold, not permission to switch identity or persistence methods.
-
-The reusable skill stays in this source tree until adoption is approved; no live skill installation is part of these commands. Actual named-profile participation, provider costs and comparative outcomes require separate observed model trials under the coordinator's frozen evaluation plan.
+After operator authorization, try a small mix of real investigations: an ambiguous regression, an architecture tradeoff, a failed-approach handoff and a multi-session continuation. Include simple tasks that remain direct and understood work that stays managed. In the existing mission closeout record whether retained evidence helped, whether views stayed small, avoidable repeated work, setup burden and any permission/lifecycle confusion. Do not collect transcripts or launch synthetic productivity benchmarks. Review roughly five to ten genuine missions before deciding whether to change the alpha or its opt-in recommendation. Collecting those observations is not an alpha-release prerequisite or permission for stable/default activation.

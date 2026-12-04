@@ -231,15 +231,18 @@ class MissionTests(unittest.TestCase):
         self.addCleanup(sys.modules.pop, spec.name, None)
         spec.loader.exec_module(plugin)
         class Context:
-            def __init__(self): self.tools = []
+            def __init__(self):
+                self.tools = []
+                self.binding = {}
+            def get_config(self, key, default=None): return self.binding
             def register_tool(self, **tool): self.tools.append(tool)
+            def register_skill(self, *args, **kwargs): pass
         ctx = Context()
-        with patch.dict(os.environ, {'ADAPTIVE_MODE': 'direct'}):
-            plugin.register(ctx)
+        ctx.binding = {}
+        plugin.register(ctx)
         self.assertEqual(ctx.tools, [])
-        with patch.dict(os.environ, {'ADAPTIVE_MODE': 'adaptive', 'ADAPTIVE_STORE': str(self.path),
-                                     'ADAPTIVE_PROFILE': 'bound-actor'}):
-            plugin.register(ctx)
+        ctx.binding = dict(mode='adaptive', store=str(self.path), actor='bound-actor')
+        plugin.register(ctx)
         self.assertEqual(len(ctx.tools), 1)
         tool = ctx.tools[0]
         reply = json.loads(tool['handler'](dict(action='append', mission='regression',
