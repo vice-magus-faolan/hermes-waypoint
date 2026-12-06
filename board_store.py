@@ -19,6 +19,7 @@ from contextlib import contextmanager
 APPLICATION_ID = 0x41434D31
 SCHEMA_VERSION = 2
 MAX_TEXT = 2000
+MAX_DETAIL_IDS = 4
 MAX_STEPS = 128
 MAX_SECONDS = 3600
 KINDS = {"evidence", "fact", "assumption", "intent", "hint", "challenge", "supersession"}
@@ -389,6 +390,15 @@ class Store:
         with self._db() as db:
             self._mission(db, mission)
             return self._record(db, mission, record_id)
+
+    def detail_many(self, mission, record_ids):
+        require(isinstance(record_ids, list) and 1 <= len(record_ids) <= MAX_DETAIL_IDS,
+                f"record_ids must be an array of 1 to {MAX_DETAIL_IDS} exact record IDs")
+        require(all(isinstance(record_id, str) for record_id in record_ids), "invalid record ID")
+        require(len(set(record_ids)) == len(record_ids), "duplicate record ID")
+        with self._db() as db:
+            self._mission(db, mission)
+            return {"records": [self._record(db, mission, record_id) for record_id in record_ids]}
 
     def export_markdown(self, mission):
         with self._db() as db:

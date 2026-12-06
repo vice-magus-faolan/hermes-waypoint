@@ -52,6 +52,29 @@ class MissionTests(unittest.TestCase):
         return subprocess.run([sys.executable, '-B', str(ROOT / 'mission.py'), *args],
                               env=env, capture_output=True, text=True, timeout=10)
 
+    def test_application_batched_detail(self):
+        first = self.add('assumption', 'Cache causes failure')
+        second = self.add('evidence', 'Failure persists without cache')
+        request = dict(action='detail', mission='regression')
+        expected = [self.app.handle(dict(request, record_id=record_id))
+                    for record_id in (second, first)]
+        self.assertEqual(self.app.handle(dict(request, record_ids=[second, first])),
+                         {'records': expected})
+
+        home = self.root / 'investigator'
+        home.mkdir()
+        for fields in (dict(record_id=None, record_ids=[first]),
+                       dict(record_id=first, record_ids=None)):
+            with self.subTest(fields=fields):
+                with self.assertRaisesRegex(ValueError, 'mutually exclusive'):
+                    self.app.handle(dict(request, **fields))
+                result = self.cli(home, 'adaptive', '--action', 'detail',
+                                  '--mission', 'regression', '--payload', json.dumps(fields))
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('mutually exclusive', result.stderr)
+                self.assertNotIn(first, result.stderr)
+                self.assertEqual(result.stdout, '')
+
     def test_regression_negative_challenge_and_isolation(self):
         hypothesis = self.add('assumption', 'Cache causes failure')
         intent = self.add('intent', 'Test without cache', native_task='example/t_12345678')

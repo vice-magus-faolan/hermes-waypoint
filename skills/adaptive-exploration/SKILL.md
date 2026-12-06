@@ -35,7 +35,7 @@ Store concise relevant summaries only: no secrets, transcripts, arbitrary tool a
 
 Ordinary append needs no reservation. Use exact existing same-mission record IDs in `refs` and put URLs, artifact paths and evidence task pointers in `text`. Share useful record IDs early with peers through existing native Kanban comments on the owning card so readers can retrieve evidence and corrections directly.
 
-Page rows show up to four direct incoming `correction_links` from newer challenges and supersessions, newest append first, with exact total and omitted counts. A challenge may reference supporting evidence rather than dispute it. A link does not mean anyone accepted a correction. For more, page through both `kind: "challenge"` and `kind: "supersession"` using `next_offset`. Inspect `refs` and retrieve full `detail` for relevant IDs.
+Page rows show up to four direct incoming `correction_links` from newer challenges and supersessions, newest append first, with exact total and omitted counts. A challenge may reference supporting evidence rather than dispute it. A link does not mean anyone accepted a correction. For more, page through both `kind: "challenge"` and `kind: "supersession"` using `next_offset`. When you need several full records, use `detail` with `record_ids` (one to four distinct IDs from the same mission), for example the original and a linked correction. Inspect the returned `records` in request order. Omit `record_id` for a batch; if a batch contains an invalid or missing ID, nothing is returned.
 
 ## Suspend, resume and transition
 

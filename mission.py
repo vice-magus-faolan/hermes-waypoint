@@ -12,7 +12,7 @@ sys.dont_write_bytecode = True
 ACTIONS = ("append", "page", "detail", "status", "export", "reserve", "finish")
 FIELDS = {
     "append": {"kind", "text", "refs", "polarity", "native_task"},
-    "page": {"offset", "limit", "kind"}, "detail": {"record_id"},
+    "page": {"offset", "limit", "kind"}, "detail": {"record_id", "record_ids"},
     "status": set(), "export": set(), "reserve": {"intent", "ttl"},
     "finish": {"intent", "token", "text", "polarity", "refs"},
 }
@@ -56,6 +56,10 @@ class Application:
         mission = params.get("mission")
         arguments = {key: value for key, value in params.items() if key not in {"action", "mission"}}
         store = self.store()
+        if "record_ids" in arguments:
+            if "record_id" in arguments:
+                raise ValueError("record_id and record_ids are mutually exclusive")
+            return store.detail_many(mission, arguments["record_ids"])
         if action == "export":
             return store.export_markdown(mission)
         method = getattr(store, action)
