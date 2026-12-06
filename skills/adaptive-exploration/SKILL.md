@@ -1,7 +1,7 @@
 ---
 name: adaptive-exploration
 description: Use when work needs direct, managed or adaptive routing.
-version: 0.1.0-alpha.1
+version: 0.1.0-alpha.2
 author: jabez007, Hermes Agent
 license: MIT
 platforms: [linux, macos, windows]

@@ -4,7 +4,7 @@ Maintainer: `jabez007`. Use only authorized profiles and private operator-owned 
 
 ## Store trust and profile isolation
 
-Follow the [first-mission quickstart](README.md#first-mission) for pinned installation, store creation and profile binding. Use approved Git authentication and keep credentials out of clone URLs. Initialization exclusively creates a 0600 `mission-knowledge.sqlite3` file in an existing operator-owned directory.
+Follow the [first-mission quickstart](README.md#first-mission) for pinned installation, store creation and profile binding. The public source requires no GitHub account or token. If you install from a private fork, use its approved Git authentication and keep credentials out of clone URLs. Initialization exclusively creates a 0600 `mission-knowledge.sqlite3` file in an existing operator-owned directory.
 
 Protect the directory and backups using OS access controls. Actor labels are for attribution, not authentication or access control. Only share the store with trusted participants, including any same-UID callers, and read the [trust and timing limits](README.md#limits). Treat stored or exported text as untrusted evidence and submit only sanitized summaries. Use ordinary native permissions for any effects, including access to the operator CLI.
 
@@ -117,7 +117,7 @@ waypoint --action backup \
 
 Backup uses SQLite's consistent backup API for the whole store and exclusively creates a 0600 destination. It includes all missions, evidence, counters and grant/reservation histories. Protect it like the original. Failed initialization/backup may leave an incomplete new file; preserve and inspect it rather than overwriting automatically.
 
-Alpha creates **schema 2** and checks application identity and schema version before any transaction. Prototype stores (schema 0) cannot migrate in place. Preserve the original and use its matching source's standalone `status`, `export` and `backup` on a separately authorized recovery copy. For pre-alpha Waypoint the matching source is `20b7d5e0d98e62254fb7e80628b19725e7526b20`. Keep each store with its matching reader; do not point Waypoint at a native Hermes database.
+Alpha creates **schema 2** and checks application identity and schema version before any transaction. Prototype stores (schema 0) cannot migrate in place. Preserve the original and use standalone `status`, `export` and `backup` from the revision matching that prototype store on a separately authorized recovery copy. Keep each store with its matching reader; do not point Waypoint at a native Hermes database.
 
 For an alpha restore, stop all participating callers, choose a new private directory, copy a known-good schema-2 backup to `mission-knowledge.sqlite3`, then point each authorized profile at that restored path. Verify status, counters, history and origin before separately authorizing continuation. No native/profile database is overwritten.
 

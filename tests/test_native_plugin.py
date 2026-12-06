@@ -601,10 +601,12 @@ os._exit(0)
         inputs = (
             '__init__.py', 'plugin.yaml', 'mission.py', 'board_store.py',
             'LICENSE', 'NOTICE.md', 'README.md', 'OPERATIONS.md',
+            'SECURITY.md', 'RELEASE-NOTES.md',
             'skills/adaptive-exploration/SKILL.md',
             'tests/test_mission.py', 'tests/test_native_plugin.py',
             'tests/test_continuation.py', 'tests/Dockerfile',
-            'scripts/verify.sh', 'scripts/verify-docker.sh', '.github/workflows/tests.yml',
+            'scripts/verify.sh', 'scripts/verify-docker.sh', 'scripts/verify-quickstart.py',
+            '.github/workflows/tests.yml',
         )
         for name in inputs:
             target = fixture / name
@@ -647,7 +649,7 @@ os._exit(0)
                 candidate = next(p for p in manager.list_plugins() if p['key'] == 'hermes-waypoint')
                 self.assertTrue(candidate['enabled'], candidate)
                 self.assertIsNone(candidate['error'], candidate)
-                self.assertEqual(candidate['version'], '0.1.0-alpha.1')
+                self.assertEqual(candidate['version'], '0.1.0-alpha.2')
                 self.assertIsNotNone(manager.find_plugin_skill('hermes-waypoint:adaptive-exploration'))
                 managers.append(manager)
             finally:
