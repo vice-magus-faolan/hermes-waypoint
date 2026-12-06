@@ -26,14 +26,15 @@ def register(ctx):
     schema = {
         "name": "mission_knowledge",
         "description": (
-            "Record sanitized mission knowledge and read relevant pages before contributing. "
+            "Record sanitized mission knowledge and read relevant records before contributing. "
             "Evidence is recorded, not verified, and grants no task or workspace authority. "
             'Append example: {"action":"append","mission":"parser-investigation","kind":"evidence",'
             '"text":"The parse failed without cache. Log: https://example.invalid/parser-log"} '
             "Ordinary append needs no reservation. Use exact existing Waypoint record IDs from "
             "the same mission in refs. Put URLs and artifact paths in text. Use native_task only "
             "for intent records and put task pointers in text when appending evidence. "
-            "For page, omit kind to browse all records or supply one kind to filter."
+            "For page, omit kind to browse all records or supply one kind to filter. "
+            "For known IDs, detail returns full records with bounded direct challenge and supersession links."
         ),
         "parameters": {
             "type": "object",
