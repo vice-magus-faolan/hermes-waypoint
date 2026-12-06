@@ -121,7 +121,8 @@ class Store:
     def _db(self, write=False):
         # mode=rw never creates a missing file. Check application identity BEFORE
         # any transaction; an arbitrary/native database is never adopted.
-        db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=5)
+        mode = "rw" if write else "ro"
+        db = sqlite3.connect(self.path.as_uri() + f"?mode={mode}", uri=True, timeout=5)
         db.row_factory = sqlite3.Row
         try:
             require(db.execute("PRAGMA application_id").fetchone()[0] == APPLICATION_ID,
@@ -147,11 +148,20 @@ class Store:
         return dict(row)
 
     @staticmethod
-    def _open(mission):
-        require(mission["cancelled"] is None, "mission cancelled")
-        require(mission["paused"] is None, "mission paused")
-        require(time.time() < mission["deadline"], "time budget exhausted")
-        require(mission["steps_used"] < mission["step_budget"], "step budget exhausted")
+    def _mutation_denial(mission, now):
+        if mission["cancelled"] is not None:
+            return "mission cancelled"
+        if mission["paused"] is not None:
+            return "mission paused"
+        if now >= mission["deadline"]:
+            return "time budget exhausted"
+        if mission["steps_used"] >= mission["step_budget"]:
+            return "step budget exhausted"
+        return None
+
+    def _open(self, mission):
+        reason = self._mutation_denial(mission, time.time())
+        require(reason is None, reason)
 
     @staticmethod
     def _spend(db, mission):
@@ -346,7 +356,8 @@ class Store:
         integer(limit, 1, 20, "limit")
         require(kind is None or isinstance(kind, str) and kind in KINDS, "unknown kind")
         with self._db() as db:
-            self._mission(db, mission)
+            current = self._mission(db, mission)
+            now = time.time()
             condition = "mission=?" + (" AND kind=?" if kind else "")
             args = (mission, kind) if kind else (mission,)
             total = db.execute(f"SELECT count(*) FROM records WHERE {condition}", args).fetchone()[0]
@@ -357,6 +368,7 @@ class Store:
                 record["text_omitted_chars"] = max(0, len(record["text"]) - 160)
                 record["text"] = record["text"][:160]
             self._add_correction_links(db, mission, records)
+            self._add_intent_readiness(db, current, now, records)
             following = offset + len(records)
             return {"total": total, "offset": offset, "returned": len(records),
                     "omitted": total - len(records),
@@ -386,6 +398,52 @@ class Store:
                 else:
                     summary["omitted"] += 1
 
+    def _add_intent_readiness(self, db, mission, now, records):
+        reason = self._mutation_denial(mission, now)
+        by_id = {}
+        for record in records:
+            if record["kind"] != "intent":
+                continue
+            readiness = {"state": "available", "filed_attempts": 0,
+                         "evidence_links": {"links": [], "total": 0, "omitted": 0}}
+            if reason is not None:
+                readiness.update(state="unavailable", reason=reason)
+            by_id[record["id"]] = record["readiness"] = readiness
+        if not by_id:
+            return
+
+        # Scan each mission's bounded history once and summarize only page intents.
+        reservations = db.execute(
+            "SELECT intent, author, expires, ended, outcome FROM reservations WHERE mission=?",
+            (mission["id"],))
+        for row in reservations:
+            readiness = by_id.get(row["intent"])
+            if readiness is None:
+                continue
+            if row["ended"] is not None and row["outcome"] == "filed":
+                readiness["filed_attempts"] += 1
+            elif reason is None and row["ended"] is None and row["expires"] > now:
+                readiness.update(state="held", author=row["author"], expires=row["expires"])
+        self._add_intent_evidence_links(db, mission["id"], by_id)
+
+    @staticmethod
+    def _add_intent_evidence_links(db, mission, by_id):
+        # A reference links evidence to an intent, not to a specific lease.
+        evidence = db.execute(
+            "SELECT id, polarity, refs FROM records WHERE mission=? AND kind='evidence' "
+            "ORDER BY (polarity = 'negative') DESC, seq DESC", (mission,))
+        for row in evidence:
+            for ref in json.loads(row["refs"]):
+                readiness = by_id.get(ref)
+                if readiness is None:
+                    continue
+                summary = readiness["evidence_links"]
+                summary["total"] += 1
+                if len(summary["links"]) < 4:
+                    summary["links"].append({"id": row["id"], "polarity": row["polarity"]})
+                else:
+                    summary["omitted"] += 1
+
     def detail(self, mission, record_id):
         with self._db() as db:
             self._mission(db, mission)
@@ -403,9 +461,12 @@ class Store:
     def export_markdown(self, mission):
         with self._db() as db:
             current = self._mission(db, mission)
+            now = time.time()
+            reason = self._mutation_denial(current, now)
             rows = db.execute("SELECT * FROM records WHERE mission=? ORDER BY seq", (mission,)).fetchall()
-            reservations = db.execute("SELECT * FROM reservations WHERE mission=? ORDER BY created,token",
-                                      (mission,)).fetchall()
+            reservations = db.execute(
+                "SELECT intent, author, expires, ended, outcome FROM reservations "
+                "WHERE mission=? ORDER BY created,token", (mission,)).fetchall()
             grants = db.execute("SELECT * FROM grants WHERE mission=? ORDER BY seq", (mission,)).fetchall()
             lines = [f"# Mission {mission}", f"Owner: {current['owner']}",
                      f"Origin: {current['origin']}", f"Goal: {current['goal']}",
@@ -420,7 +481,13 @@ class Store:
                               f"References: {row['refs']}", row['text']])
             lines.append("\n## Reservation history (not native claims)")
             for row in reservations:
-                lines.append(f"{row['intent']} / {row['author']} / expires {row['expires']} / {row['outcome'] or 'held'}")
+                outcome = row["outcome"]
+                if row["ended"] is None:
+                    if row["expires"] <= now:
+                        outcome = "elapsed"
+                    else:
+                        outcome = "inactive" if reason is not None else "held"
+                lines.append(f"{row['intent']} / {row['author']} / expires {row['expires']} / {outcome}")
             lines.append("\n## Operator grant history")
             for row in grants:
                 lines.append(f"{row['seq']} / {row['actor']} / at {row['created']} / {row['reason']} / "

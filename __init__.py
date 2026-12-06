@@ -33,7 +33,9 @@ def register(ctx):
             "Ordinary append needs no reservation. Use exact existing Waypoint record IDs from "
             "the same mission in refs. Put URLs and artifact paths in text. Use native_task only "
             "for intent records and put task pointers in text when appending evidence. "
-            "For page, omit kind to browse all records or supply one kind to filter."
+            "Use page with kind=intent to check held, available or unavailable investigations "
+            "and see filed attempt counts and linked evidence before reserving. Omit kind to "
+            "browse all records, including readiness on any returned intents."
         ),
         "parameters": {
             "type": "object",

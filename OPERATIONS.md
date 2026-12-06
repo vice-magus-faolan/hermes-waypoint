@@ -51,7 +51,17 @@ Ordinary append needs no reservation. Use exact existing record IDs from the sam
 
 Each page row's `correction_links` shows up to four newer `challenge` or `supersession` records that directly reference it, newest append first, with exact `total` and `omitted` counts. A challenge may reference supporting evidence rather than dispute it. A link does not mean anyone accepted a correction. For more, browse `page` with `kind` set to `challenge` and again with `kind` set to `supersession`, following `next_offset`. Inspect `refs` and retrieve full `detail` for relevant IDs.
 
-Reservations avoid duplicate investigation, not competing native writers:
+Before reserving, call `mission_knowledge(action='page', mission='parser-investigation', kind='intent')`. Unfiltered pages also include `readiness` on returned intents. Readiness describes the mission and its leases at the time of the page.
+
+| `readiness.state` | Meaning |
+| --- | --- |
+| `held` | A live lease has an `author` and an `expires` timestamp. Coordinate with the holder before duplicating the investigation. |
+| `available` | The mission allows mutations and the intent has no live lease. Review evidence before deciding whether to reserve. Check that enough steps remain to reserve and file. |
+| `unavailable` | The `reason` gives the mutation denial in priority order of cancellation, pause, deadline and step budget. Read retained history and leave any continuation decision to the operator. |
+
+`filed_attempts` counts terminal reservations with outcome `filed`. An intent may be available after filing. `evidence_links` contains up to four `{id, polarity}` entries for same-mission evidence that directly references the intent, with newest negative evidence first and then newest other evidence. `total` counts all matches and `omitted` counts those outside the summary. Links do not identify which attempt wrote a record. Retrieve pertinent links with `detail` and follow the evidence page cursor for more.
+
+Readiness is a snapshot. A successful reserve provides the token required to file, and the writer checks current allowance and lease validity. Waypoint tracks investigation reservations. Native task assignment, workspace access, review and permission to perform effects still follow Hermes's native controls.
 
 ```sh
 python3 mission.py adaptive --action reserve --mission parser-investigation \
@@ -60,7 +70,7 @@ python3 mission.py adaptive --action finish --mission parser-investigation \
   --payload '{"intent":"RETURNED_INTENT_ID","token":"RETURNED_TOKEN","text":"Failure persists without cache","polarity":"negative"}'
 ```
 
-Replace placeholders with actual returned values. Leases last 1–300 seconds, clipped to the mutation-window deadline. A new reserve atomically recovers an expired holder. Old tokens cannot file after expiry, recovery, suspension or resumption. Outcomes retain `filed`, `expired`, `paused` or `cancelled`. There is no automatic retry, renewal or poller. Read relevant history before trying another approach; retain negative findings before a handoff whenever authorized allowance remains.
+Replace placeholders with actual returned values. Leases last 1–300 seconds, clipped to the mutation-window deadline. A new reserve atomically recovers an expired holder. Old tokens cannot file after expiry, recovery, suspension or resumption. Export preserves stored terminal outcomes and describes unended rows as `elapsed` once the lease expires, `inactive` when a future lease has no mission allowance, or `held` while the lease and mission are open. Page and export leave reservation history intact. Read relevant history before trying another approach and retain negative findings before a handoff whenever authorized allowance remains.
 
 ## Suspend and explicitly resume the same mission
 
