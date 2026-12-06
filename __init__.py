@@ -17,6 +17,7 @@ def register(ctx):
     path = binding.get("store")
     if not isinstance(path, str) or not Path(path).is_absolute():
         raise ValueError("Waypoint binding.store must be an absolute dedicated store path")
+    from .board_store import MAX_DETAIL_IDS
     from .mission import ACTIONS, Application
 
     app = Application(mode="adaptive", store_path=binding.get("store"),
@@ -48,7 +49,10 @@ def register(ctx):
                 "native_task": {"type": "string", "description": "Optional board/t_<id> pointer for an intent."},
                 "intent": {"type": "string"},
                 "token": {"type": "string"}, "ttl": {"type": "integer", "minimum": 1, "maximum": 300},
-                "record_id": {"type": "string", "description": "Exact Waypoint record ID to retrieve with detail."},
+                "record_id": {"type": "string", "description": "Exact Waypoint record ID for detail. Use alone."},
+                "record_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1,
+                               "maxItems": MAX_DETAIL_IDS,
+                               "description": "Distinct exact IDs from this mission for detail. Use alone. Results are in request order."},
                 "offset": {"type": "integer", "minimum": 0, "maximum": 128},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 20},
             },

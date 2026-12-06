@@ -166,6 +166,70 @@ class NativePluginTests(unittest.TestCase):
         # Native discovery is not permission to initialize a native task/session DB.
         self.assertFalse(any(p.name in {'kanban.db', 'state.db'} for p in self.home.rglob('*')))
 
+    def test_native_batched_detail(self):
+        from board_store import Store
+
+        store = Store.initialize(self.path)
+        for mission in ('local', 'foreign'):
+            store.create(mission, actor='operator', origin='Synthetic native test',
+                         goal='Read full records', acceptance='Exact IDs stay mission scoped')
+        self.discover('adaptive')
+        schema = self.registry.get_definitions({'mission_knowledge'})[0]['function']
+        self.assertIn('record_ids', schema['parameters']['properties'])
+
+        full_text = 'Synthetic assumption with a caveat. ' * 8
+        target = store.append('local', actor='operator', kind='assumption', text=full_text)
+        correction = store.append('local', actor='operator', kind='supersession',
+                                  text='Revised assumption', refs=[target])
+        other_ids = [store.append('local', actor='operator', kind='evidence', text=text)
+                     for text in ('First observation', 'Second observation', 'Third observation')]
+        foreign = store.append('foreign', actor='operator', kind='evidence', text='Foreign observation')
+        ordered = [other_ids[1], correction, target, other_ids[0]]
+        request = dict(action='detail', mission='local')
+        before = self.path.read_bytes()
+        singletons = []
+        for record_id in ordered:
+            reply = self.call(**request, record_id=record_id)
+            self.assertTrue(reply['ok'], reply)
+            self.assertEqual(reply['result']['id'], record_id)
+            singletons.append(reply['result'])
+        self.assertEqual(singletons[1]['refs'], [target])
+        self.assertEqual(singletons[2]['text'], full_text)
+        expected = dict(ok=True, result=dict(records=singletons))
+        self.assertEqual(self.call(**request, record_ids=ordered), expected)
+        self.assertEqual(self.call(**request, record_ids=[target]),
+                         dict(ok=True, result=dict(records=[singletons[2]])))
+        self.assertEqual(self.path.read_bytes(), before)
+
+        store.pause('local', actor='operator', reason='Synthetic pause')
+        before = self.path.read_bytes()
+        self.assertEqual(self.call(**request, record_ids=ordered), expected)
+        unknown = 'r_' + '0' * 32
+        malformed = 'synthetic malformed ID'
+        for fields, message in (
+            (dict(record_ids=target), 'array'),
+            (dict(record_ids=[target, []]), 'invalid record ID'),
+            (dict(record_id=target, record_ids=ordered), 'mutually exclusive'),
+            (dict(record_ids=[]), 'array'),
+            (dict(record_ids=[target, target]), 'duplicate record ID'),
+            (dict(record_ids=[target, correction, *other_ids]), 'array'),
+            (dict(record_ids=[target, malformed]), 'invalid record ID'),
+            (dict(record_ids=[target, foreign]), 'unknown or cross-mission'),
+            (dict(record_ids=[target, unknown]), 'unknown or cross-mission'),
+        ):
+            with self.subTest(message=message, fields=fields):
+                reply = self.call(**request, **fields)
+                self.assertFalse(reply['ok'], reply)
+                self.assertNotIn('result', reply)
+                self.assertIn(message, reply['error'])
+                for value in (target, foreign, unknown, malformed):
+                    self.assertNotIn(value, reply['error'])
+        reply = self.call(action='page', mission='local', record_ids=ordered)
+        self.assertFalse(reply['ok'], reply)
+        self.assertNotIn('result', reply)
+        self.assertIn('unknown request fields', reply['error'])
+        self.assertEqual(self.path.read_bytes(), before)
+
     def test_native_page_direct_correction_links(self):
         from board_store import Store
 

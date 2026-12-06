@@ -96,7 +96,7 @@ Reserve enough steps for both reserve and finish. A final-step reservation canno
 
 ## Read, deactivate and troubleshoot
 
-`page` returns at most 20 records (default 10), optional kind filter, total/returned/omitted counts and `next_offset`. Omitted includes all matching records outside that page, including earlier pages. Text previews are 160 characters with `text_omitted_chars`; `detail` returns a complete record. Export includes all history for one bounded mission, not every mission. Operators must bound retained mission count; no automatic eviction is provided.
+`page` returns at most 20 records (default 10), an optional kind filter, total/returned/omitted counts and `next_offset`. Omitted includes all matching records outside that page, including earlier pages. Text previews are 160 characters with `text_omitted_chars`. For one complete record, use `detail` with `record_id`. If peers have shared several exact IDs, use `detail` with `record_ids` instead: supply one to four distinct IDs from the same mission. The response contains `records` in the order requested. If any ID is invalid or not in the mission, the entire request fails. Export includes all history for one bounded mission, not every mission. Operators must bound retained mission count; no automatic eviction is provided.
 
 ```sh
 hermes -p investigator-a plugins disable hermes-waypoint
