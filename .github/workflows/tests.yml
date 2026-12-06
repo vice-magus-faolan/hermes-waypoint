@@ -17,14 +17,22 @@ jobs:
     steps: &offline-tests
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       # One shared component; CI/runtime changes also require the full suite.
       # Export only committed inputs, never ignored files or runner credentials.
       - name: Select committed source
+        shell: bash
         run: |
           umask 022
           mkdir "$RUNNER_TEMP/waypoint-source"
           git -c tar.umask=0022 archive HEAD | tar -x -C "$RUNNER_TEMP/waypoint-source"
+      - name: Archive the reviewed quickstart preview
+        if: github.job == 'standalone-tests-current'
+        run: |
+          git archive --format=tar 51ad3d10da04fd4a7d5447661b64394b1048e033 \
+            > "$RUNNER_TEMP/waypoint-preview.tar"
       - name: Build locked official Hermes runtime
         run: |
           build_args=()
@@ -33,9 +41,15 @@ jobs:
           fi
           docker build "${build_args[@]}" -t "$WAYPOINT_TEST_IMAGE" - < tests/Dockerfile
       - name: Native validation and complete product suite
+        if: github.job == 'standalone-tests'
         env:
           WAYPOINT_TEST_PROJECT: waypoint-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
         run: bash scripts/verify-docker.sh "$RUNNER_TEMP/waypoint-source"
+      - name: Native validation, complete product suite and README first mission
+        if: github.job == 'standalone-tests-current'
+        env:
+          WAYPOINT_TEST_PROJECT: waypoint-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+        run: bash scripts/verify-docker.sh "$RUNNER_TEMP/waypoint-source" "$RUNNER_TEMP/waypoint-preview.tar"
 
   standalone-tests-current:
     runs-on: ubuntu-latest

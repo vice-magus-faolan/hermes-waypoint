@@ -12,16 +12,32 @@ Waypoint 0.1.0-alpha.1 is an opt-in alpha. Use a private store with trusted part
 
 ### 1. Install disabled in one profile
 
-Use a named Hermes profile you are authorized to configure. If you don't have one for this trial, create an unused profile with `hermes profile create investigator-a` (no cloning needed). Use Python 3.14 and one of the [tested Hermes versions](#compatibility-checks).
+Use Python 3.14 and one of the [pinned Hermes versions](#compatibility-checks). Choose a fresh profile name, or use an existing named profile you are authorized to configure and skip the create command.
 
-The [v0.1.0-alpha.1 prerelease](https://github.com/vice-magus-faolan/hermes-waypoint/releases/tag/v0.1.0-alpha.1) is private. This quickstart pins a newer reviewed preview commit, not the prerelease tag. Your normal Git access to the private repository must already work. Run these blocks in the same shell and stop on unexpected errors.
+The [v0.1.0-alpha.1 prerelease](https://github.com/vice-magus-faolan/hermes-waypoint/releases/tag/v0.1.0-alpha.1) is private. This quickstart pins a newer reviewed preview commit. Your normal Git access to the private repository must already work. Run these blocks in the same dedicated shell so an unexpected error stops the walkthrough.
 
 ```sh
+set -e
 profile=investigator-a # Replace with your authorized profile name.
 actor=investigator-a   # Choose a lowercase actor label for this profile.
+hermes profile create "$profile" --no-alias --no-credentials
+```
+
+```sh
 binding_key=plugins.entries.hermes-waypoint.settings.binding
 hermes -p "$profile" plugins list
-hermes -p "$profile" config get "$binding_key"
+if binding_value=$(hermes -p "$profile" config get "$binding_key" --json 2>&1); then
+  if [ "$binding_value" != '{}' ]; then
+    printf 'Waypoint already has a binding. See OPERATIONS.md before continuing.\n' >&2
+    exit 1
+  fi
+else
+  status=$?
+  printf '%s\n' "$binding_value" >&2
+  if [ "$status" -ne 1 ] || [ "$binding_value" != "Config key not set: $binding_key" ]; then
+    exit "$status"
+  fi
+fi
 ```
 
 Continue only if Waypoint is absent and its binding is unset or empty. “Config key not set” is expected for an unused binding. If there is already an installation or binding, use [operations](OPERATIONS.md) to decide whether to keep it.
@@ -30,24 +46,26 @@ Continue only if Waypoint is absent and its binding is unset or empty. “Config
 hermes -p "$profile" plugins install https://github.com/vice-magus-faolan/hermes-waypoint.git \
   --ref 51ad3d10da04fd4a7d5447661b64394b1048e033 --yes-deps --no-enable
 hermes -p "$profile" plugins list
+config_path=$(hermes -p "$profile" config path)
 ```
+
+Confirm that Waypoint is listed as disabled before continuing.
 
 ### 2. Create a private store and mission
 
-Resolve the installed CLI from the selected profile's config path. Run from a directory you own and choose a fresh directory name if `private-mission` already exists. The example gives the mission 12 mutations and 30 minutes, starting at creation.
+Use the config path from step 1 to locate the selected profile's installed CLI. Run from a directory you own and choose a fresh directory name if `private-mission` already exists. The example gives the mission 12 mutations and 30 minutes, starting at creation.
 
 ```sh
-config_path=$(hermes -p "$profile" config path)
 mission_cli="$(dirname "$config_path")/plugins/hermes-waypoint/mission.py"
 store="$PWD/private-mission/mission-knowledge.sqlite3"
 
-test -f "$mission_cli" &&
-  mkdir -m 700 "$PWD/private-mission" &&
-  ADAPTIVE_STORE="$store" ADAPTIVE_PROFILE=operator \
-    python3 "$mission_cli" adaptive --action initialize &&
-  ADAPTIVE_STORE="$store" ADAPTIVE_PROFILE=operator \
-    python3 "$mission_cli" adaptive --action create --mission parser-investigation \
-      --payload '{"origin":"Operator-approved investigation","goal":"Find the parser regression cause","acceptance":"Retain a tested hypothesis with evidence","steps":12,"seconds":1800}'
+test -f "$mission_cli"
+mkdir -m 700 "$PWD/private-mission"
+ADAPTIVE_STORE="$store" ADAPTIVE_PROFILE=operator \
+  python3 "$mission_cli" adaptive --action initialize
+ADAPTIVE_STORE="$store" ADAPTIVE_PROFILE=operator \
+  python3 "$mission_cli" adaptive --action create --mission parser-investigation \
+    --payload '{"origin":"Operator-approved investigation","goal":"Find the parser regression cause","acceptance":"Retain a tested hypothesis with evidence","steps":12,"seconds":1800}'
 ```
 
 ### 3. Bind and enable the selected profile
@@ -55,9 +73,9 @@ test -f "$mission_cli" &&
 Keep the binding JSON quoted as one argument so paths with spaces and quotes work.
 
 ```sh
-binding=$(python3 -c 'import json, sys; print(json.dumps(dict(mode="adaptive", store=sys.argv[1], actor=sys.argv[2]), ensure_ascii=False))' "$store" "$actor") &&
-  hermes -p "$profile" config set "$binding_key" "$binding" &&
-  hermes -p "$profile" plugins enable hermes-waypoint --no-allow-tool-override
+binding=$(python3 -c 'import json, sys; print(json.dumps(dict(mode="adaptive", store=sys.argv[1], actor=sys.argv[2]), ensure_ascii=False))' "$store" "$actor")
+hermes -p "$profile" config set "$binding_key" "$binding"
+hermes -p "$profile" plugins enable hermes-waypoint --no-allow-tool-override
 hermes -p "$profile" plugins list
 hermes -p "$profile" config get "$binding_key"
 ```
@@ -95,7 +113,9 @@ The compatibility suite uses Python 3.14 and unmodified Hermes at two fixed revi
 | `standalone-tests` | `v0.23.3` | `caafe5389ae585ef77387a962aee05b1bcf17029` |
 | `standalone-tests-current` | `v0.23.6` | `a6d60eda2aa6d0bf59189a79647ca8e35600a141` |
 
-The [workflow](.github/workflows/tests.yml) runs on PRs and main pushes. Each image uses its upstream `uv.lock`. The same verifier runs native validation, Doctor and the full product suite offline with a read-only committed source snapshot and disposable non-root state. The native suite exercises install, enable, disable and scoped dispatch with local Git fixtures and temporary profile homes. This does not test private Git authentication, live gateway reloads or model responses.
+The [workflow](.github/workflows/tests.yml) runs on PR heads and main pushes. Both jobs use their pinned upstream `uv.lock` and run native validation, Doctor and the full product suite offline with a read-only committed source snapshot and disposable non-root state. The native suite exercises install, enable, disable and scoped dispatch with local Git fixtures and temporary profile homes.
+
+`standalone-tests-current` then follows the First mission shell blocks in the same container. It installs from a local Git fixture reconstructed from the documented preview archive, checks disabled and enabled tool registration in a fresh named profile, and dispatches the documented append, page and detail requests directly through the native registry. The chat instructions above are for your own Hermes session. CI coverage ends at local installation and tool dispatch, without exercising private Git authentication, a live gateway or model responses.
 
 On a Docker-capable contributor host, prepare a fresh owned directory for the committed snapshot and build both images.
 
