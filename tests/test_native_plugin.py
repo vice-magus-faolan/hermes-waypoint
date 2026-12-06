@@ -206,6 +206,63 @@ class NativePluginTests(unittest.TestCase):
         # Native discovery is not permission to initialize a native task/session DB.
         self.assertFalse(any(p.name in {'kanban.db', 'state.db'} for p in self.home.rglob('*')))
 
+    def test_native_hot_journal_recovers_on_public_read(self):
+        from board_store import Store
+
+        mission = 'hot-journal'
+        store = Store.initialize(self.path)
+        store.create(mission, actor='operator', origin='Synthetic native test',
+                     goal='Keep the committed goal', acceptance='Recover the committed record', steps=12)
+        self.discover('adaptive')
+
+        def public(action, **fields):
+            reply = self.call(action=action, mission=mission, **fields)
+            self.assertTrue(reply['ok'], reply)
+            return reply['result']
+
+        committed_text = 'Committed observation before the crash'
+        committed = public('append', kind='evidence', text=committed_text)
+        status = public('status')
+        self.assertEqual((status['goal'], status['step_budget'], status['steps_used'], status['records']),
+                         ('Keep the committed goal', 12, 1, 1))
+        page = public('page')
+        result = subprocess.run([sys.executable, '-B', '-c', """
+import os
+import sqlite3
+import sys
+
+db = sqlite3.connect(sys.argv[1])
+assert db.execute('PRAGMA journal_mode=DELETE').fetchone() == ('delete',)
+db.execute('PRAGMA cache_size=4')
+db.execute('PRAGMA cache_spill=ON')
+db.execute('BEGIN IMMEDIATE')
+mission = sys.argv[2]
+db.execute("UPDATE missions SET goal='Uncommitted goal', step_budget=99, steps_used=98 WHERE id=?",
+           (mission,))
+db.executemany(
+    "INSERT INTO records (mission,id,seq,author,kind,text,refs,polarity,created) "
+    "VALUES (?,?,?,'crashed-writer','evidence',?,'[]','unknown',0)",
+    ((mission, f'r_{index:032x}', index + 1, 'Uncommitted observation ' * 64)
+     for index in range(32)),
+)
+os._exit(0)
+""", str(self.path), mission], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        journal = self.path.with_name(self.path.name + '-journal')
+        self.assertTrue(journal.is_file())
+        self.assertGreater(journal.stat().st_size, 512)
+        with journal.open('rb') as stream:
+            header = stream.read(12)
+        self.assertEqual(header[:8], bytes.fromhex('d9d505f920a163d7'))
+        self.assertGreater(int.from_bytes(header[8:], 'big'), 0)
+
+        self.assertEqual(public('status'), status)
+        self.assertEqual(public('page'), page)
+        self.assertEqual(public('detail', record_id=committed)['text'], committed_text)
+        appended = public('append', kind='fact', text='Observation after recovery', refs=[committed])
+        self.assertEqual([row['id'] for row in public('page')['records']], [committed, appended])
+        self.assertEqual(public('status'), dict(status, steps_used=2, records=2))
+
     def test_native_batched_detail(self):
         from board_store import Store
 
@@ -356,7 +413,10 @@ class NativePluginTests(unittest.TestCase):
                                      polarity=polarity, refs=[filed]), polarity=polarity)
                        for polarity in ('unknown', 'positive', 'unknown')]
         shared(peer, 'append', kind='evidence', text='Indirect reference', polarity='negative', refs=[negative])
-        shared(self.home, 'append', kind='supersession', text='Non-evidence reference', refs=[filed])
+        supersession = shared(self.home, 'append', kind='supersession',
+                              text='Non-evidence reference', refs=[filed])
+        challenge = shared(peer, 'append', kind='challenge',
+                           text='Question the filed intent', refs=[filed, manual])
         foreign = self.scoped_result(peer, action='append', mission='foreign', kind='intent', text='Other mission')
         foreign_evidence = self.scoped_result(self.home, action='append', mission='foreign', kind='evidence',
                                               text='Foreign negative result', polarity='negative', refs=[foreign])
@@ -364,7 +424,7 @@ class NativePluginTests(unittest.TestCase):
         clock.now = short_lease['expires']
         before = self.path.read_bytes()
         status = shared(peer, 'status')
-        self.assertEqual((status['steps_used'], status['records'], status['reservations']), (15, 12, 3))
+        self.assertEqual((status['steps_used'], status['records'], status['reservations']), (16, 13, 3))
         head = shared(peer, 'page', kind='intent', limit=2)
         self.assertEqual(head['next_offset'], 2)
         tail = shared(peer, 'page', kind='intent', offset=head['next_offset'], limit=2)
@@ -378,9 +438,6 @@ class NativePluginTests(unittest.TestCase):
         self.assertNotIn('readiness', unfiltered[4])
         self.assertEqual(tail['records'][-1]['text'], full_text[:160])
         self.assertEqual(tail['records'][-1]['text_omitted_chars'], len(full_text) - 160)
-        filed_detail = shared(peer, 'detail', record_id=filed)
-        self.assertEqual(filed_detail['text'], full_text)
-        self.assertNotIn('readiness', filed_detail)
         evidence_slice = shared(peer, 'page', kind='evidence', offset=3, limit=3)['records']
         self.assertEqual([row['id'] for row in evidence_slice], [link['id'] for link in other_links])
         foreign_page = self.scoped_result(peer, action='page', mission='foreign', kind='intent')
@@ -391,7 +448,7 @@ class NativePluginTests(unittest.TestCase):
             self.assertIn(f'{elapsed} / peer-investigator / expires {short_lease["expires"]} / elapsed', history)
             self.assertIn(f'{filed} / peer-investigator / expires {attempt["expires"]} / filed', history)
         empty = dict(links=[], total=0, omitted=0)
-        for row, expected in zip(rows, (
+        expected_readiness = dict(zip((held, fresh, elapsed, filed), (
             dict(state='held', author='bound-investigator', expires=active_lease['expires'],
                  filed_attempts=0, evidence_links=empty),
             dict(state='available', filed_attempts=0, evidence_links=empty),
@@ -399,19 +456,42 @@ class NativePluginTests(unittest.TestCase):
             dict(state='available', filed_attempts=1, evidence_links=dict(
                 links=[dict(id=manual, polarity='negative'), dict(id=negative, polarity='negative'),
                        *reversed(other_links[-2:])], total=5, omitted=1)),
-        )):
+        )))
+        for row in rows:
             with self.subTest(view='intent readiness', intent=row['id']):
-                self.assertEqual(row.get('readiness'), expected)
+                self.assertEqual(row.get('readiness'), expected_readiness[row['id']])
                 self.assertIs(type(row['readiness']['filed_attempts']), int)
-                if row['id'] == filed:
-                    pointer = row['readiness']['evidence_links']['links'][1]
-                    detail = shared(peer, 'detail', record_id=pointer['id'])
-                    self.assertEqual((detail['polarity'], detail['refs'], detail['text']),
-                                     ('negative', [filed], 'The failure persists without caching.'))
+        with self.subTest(view='scalar detail readiness'):
+            filed_detail = shared(peer, 'detail', record_id=filed)
+            self.assertEqual(filed_detail['text'], full_text)
+            self.assertEqual(filed_detail.get('readiness'), expected_readiness[filed])
+            self.assertEqual(filed_detail['readiness'], rows[-1]['readiness'])
+            pointer = filed_detail['readiness']['evidence_links']['links'][1]
+            self.assertEqual(pointer, dict(id=negative, polarity='negative'))
+            evidence = shared(peer, 'detail', record_id=pointer['id'])
+            self.assertEqual((evidence['polarity'], evidence['refs'], evidence['text']),
+                             ('negative', [filed], 'The failure persists without caching.'))
+            self.assertNotIn('readiness', evidence)
+        ordered = [filed, negative, held, elapsed]
+        batch = shared(peer, 'detail', record_ids=ordered)['records']
+        with self.subTest(view='batch detail readiness'):
+            self.assertEqual([row['id'] for row in batch], ordered)
+            self.assertEqual(batch[0]['text'], full_text)
+            self.assertEqual(batch[1], shared(peer, 'detail', record_id=negative))
+            self.assertNotIn('readiness', batch[1])
+            for row in (batch[0], *batch[2:]):
+                self.assertEqual(row.get('readiness'), expected_readiness[row['id']])
+                self.assertNotIn('token', row)
+        with self.subTest(view='detail correction links'):
+            self.assertEqual(batch[0].get('correction_links'), dict(
+                links=[dict(id=challenge, kind='challenge'), dict(id=supersession, kind='supersession')],
+                total=2, omitted=0))
         with self.subTest(view='other mission'):
             self.assertEqual(foreign_page['records'][0].get('readiness'), dict(
                 state='available', filed_attempts=0,
                 evidence_links=dict(links=[dict(id=foreign_evidence, polarity='negative')], total=1, omitted=0)))
+        self.assertEqual(self.scoped_call(peer, action='detail', mission='shared', record_id=foreign),
+                         dict(ok=False, error='unknown or cross-mission reference'))
         self.assertEqual(shared(peer, 'status'), status)
         self.assertEqual(self.path.read_bytes(), before)
 
@@ -448,6 +528,7 @@ class NativePluginTests(unittest.TestCase):
                 self.assertEqual((status['steps_used'], status['records'], status['reservations']), (2, 1, 1))
                 self.assertEqual(status['time_expired'], mission == 'deadline')
                 page = self.scoped_result(peer, action='page', mission=mission, kind='intent')
+                detail = self.scoped_result(peer, action='detail', mission=mission, record_id=intent)
                 if mission == 'exhausted':
                     history = self.scoped_result(peer, action='export', mission=mission).splitlines()
                     self.assertIn(f'{intent} / peer-investigator / expires {lease["expires"]} / inactive', history)
@@ -460,6 +541,7 @@ class NativePluginTests(unittest.TestCase):
                 self.assertEqual(row.get('readiness'), dict(
                     state='unavailable', reason=reason, filed_attempts=0,
                     evidence_links=dict(links=[], total=0, omitted=0)))
+                self.assertEqual(detail.get('readiness'), row['readiness'])
 
     def test_native_installer_disabled_enable_disable_and_profile_multiplex(self):
         from hermes_cli import plugins_cmd
