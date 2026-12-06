@@ -257,6 +257,7 @@ os._exit(0)
         self.assertGreater(int.from_bytes(header[8:], 'big'), 0)
 
         self.assertEqual(public('status'), status)
+        self.assertFalse(journal.exists(), 'the first read must recover the DELETE-mode journal')
         self.assertEqual(public('page'), page)
         self.assertEqual(public('detail', record_id=committed)['text'], committed_text)
         appended = public('append', kind='fact', text='Observation after recovery', refs=[committed])
@@ -292,6 +293,9 @@ os._exit(0)
             singletons.append(reply['result'])
         self.assertEqual(singletons[1]['refs'], [target])
         self.assertEqual(singletons[2]['text'], full_text)
+        self.assertEqual(singletons[2]['correction_links'], dict(
+            links=[dict(id=correction, kind='supersession')], total=1, omitted=0))
+        self.assertEqual(singletons[0]['correction_links'], dict(links=[], total=0, omitted=0))
         expected = dict(ok=True, result=dict(records=singletons))
         self.assertEqual(self.call(**request, record_ids=ordered), expected)
         self.assertEqual(self.call(**request, record_ids=[target]),
@@ -327,7 +331,7 @@ os._exit(0)
         self.assertIn('unknown request fields', reply['error'])
         self.assertEqual(self.path.read_bytes(), before)
 
-    def test_native_page_direct_correction_links(self):
+    def test_native_page_and_detail_direct_correction_links(self):
         from board_store import Store
 
         store = Store.initialize(self.path)
@@ -343,15 +347,26 @@ os._exit(0)
 
         first = append('assumption', 'Earlier assumption')
         evidence = append('evidence', 'Synthetic observation')
-        full_text = 'Synthetic assumption. ' * 12
+        full_text = (
+            'The parser does not require a cache. The offline run reached the same parser stage '
+            'with cache access disabled, so cache availability is not a prerequisite for that stage. '
+            'Source: https://example.invalid/stale-citation'
+        )
         target = append('assumption', full_text, [evidence])
         last = append('assumption', 'Later assumption')
+        failed_text = 'Cache bypass did not resolve the issue. Log: https://example.invalid/cache-bypass'
+        failed = store.append('local', actor='peer-observer', kind='evidence',
+                              text=failed_text, polarity='negative', refs=[target])
         append('fact', 'Non-correction reference', [evidence, target])
         pointers = []
-        for kind in ('challenge', 'supersession', 'supersession', 'challenge', 'supersession'):
-            refs = [target, evidence] if kind == 'challenge' else [target]
+        for kind in ('challenge', 'supersession', 'supersession', 'challenge'):
+            refs = [target, evidence, failed] if kind == 'challenge' else [target]
             correction = append(kind, 'Direct reference', refs)
             pointers.append(dict(id=correction, kind=kind))
+        citation_fix = ('Citation only: use https://example.invalid/parser-run instead. '
+                        'The cache finding still stands.')
+        supersession_id = append('supersession', citation_fix, [target])
+        pointers.append(dict(id=supersession_id, kind='supersession'))
         append('supersession', 'Indirect reference', [pointers[-1]['id']])
         append('supersession', 'Unrelated local reference', [first])
         foreign = append('assumption', 'Foreign assumption', mission='foreign')
@@ -375,15 +390,41 @@ os._exit(0)
         self.assertEqual(row['refs'], [evidence])
         self.assertEqual(row['text'], full_text[:160])
         self.assertEqual(row['text_omitted_chars'], len(full_text) - 160)
-        detail = self.call(action='detail', mission='local', record_id=target)
-        self.assertTrue(detail['ok'], detail)
-        self.assertEqual(detail['result']['text'], full_text)
-        self.assertEqual(detail['result']['refs'], [evidence])
-        self.assertNotIn('correction_links', detail['result'])
         evidence_page = self.call(action='page', mission='local', kind='evidence')
         self.assertTrue(evidence_page['ok'], evidence_page)
         self.assertEqual(evidence_page['result']['records'][0]['correction_links'],
                          dict(links=[pointers[3], pointers[0]], total=2, omitted=0))
+
+        # A recipient with only the target ID can read what actually changed
+        # and retrieve supporting negative evidence without browsing pages.
+        store.pause('local', actor='operator', reason='Synthetic pause')
+        before = self.path.read_bytes()
+        request = dict(action='detail', mission='local')
+        detail = self.call(**request, record_id=target)
+        self.assertTrue(detail['ok'], detail)
+        self.assertEqual(detail['result'], {
+            **{key: value for key, value in row.items() if key != 'text_omitted_chars'},
+            'text': full_text,
+        })
+        links = detail['result']['correction_links']['links']
+        followup = self.call(**request, record_ids=[link['id'] for link in links[:2]])
+        self.assertTrue(followup['ok'], followup)
+        supersession, challenge = followup['result']['records']
+        self.assertEqual(supersession['id'], supersession_id)
+        self.assertEqual(supersession['refs'], [target])
+        self.assertEqual(supersession['text'], citation_fix)
+        self.assertEqual(challenge['id'], pointers[3]['id'])
+        self.assertEqual(challenge['refs'], [target, evidence, failed])
+        support = self.call(**request, record_ids=challenge['refs'][1:])
+        self.assertTrue(support['ok'], support)
+        original, failed_approach = support['result']['records']
+        self.assertEqual(original['id'], evidence)
+        self.assertEqual(failed_approach['id'], failed)
+        self.assertEqual(failed_approach['text'], failed_text)
+        self.assertEqual(failed_approach['author'], 'peer-observer')
+        self.assertEqual(failed_approach['refs'], [target])
+        self.assertEqual(failed_approach['polarity'], 'negative')
+        self.assertEqual(self.path.read_bytes(), before)
 
     def test_native_peer_intent_readiness_and_evidence_links(self):
         peer, clock, store = self.readiness_profiles()

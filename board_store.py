@@ -119,10 +119,10 @@ class Store:
 
     @contextmanager
     def _db(self, write=False):
-        # mode=rw never creates a missing file. Check application identity BEFORE
-        # any transaction; an arbitrary/native database is never adopted.
-        mode = "rw" if write else "ro"
-        db = sqlite3.connect(self.path.as_uri() + f"?mode={mode}", uri=True, timeout=5)
+        # SQLite may need write access to roll back a hot journal on a read.
+        # mode=rw never creates a file; check identity before starting the
+        # application's transaction so an arbitrary/native DB is never adopted.
+        db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=5)
         db.row_factory = sqlite3.Row
         try:
             require(db.execute("PRAGMA application_id").fetchone()[0] == APPLICATION_ID,
@@ -376,14 +376,14 @@ class Store:
 
     @staticmethod
     def _add_correction_links(db, mission, records):
-        """Decorate page rows with direct incoming refs, not correction verdicts."""
+        """Decorate read results with direct incoming refs, not correction verdicts."""
         if not records:
             return
         by_id = {}
         for record in records:
             by_id[record["id"]] = record["correction_links"] = {"links": [], "total": 0, "omitted": 0}
         # Appends can reference only existing records in the same mission. Scan its
-        # lifetime-bounded correction rows once, independently of the page filter.
+        # lifetime-bounded correction rows once for the selected records.
         corrections = db.execute(
             "SELECT id, kind, refs FROM records "
             "WHERE mission=? AND kind IN ('challenge', 'supersession') ORDER BY seq DESC", (mission,))
@@ -412,7 +412,7 @@ class Store:
         if not by_id:
             return
 
-        # Scan each mission's bounded history once and summarize only page intents.
+        # Scan the mission's bounded history once for the selected intents.
         reservations = db.execute(
             "SELECT intent, author, expires, ended, outcome FROM reservations WHERE mission=?",
             (mission["id"],))
@@ -445,18 +445,23 @@ class Store:
                     summary["omitted"] += 1
 
     def detail(self, mission, record_id):
-        with self._db() as db:
-            self._mission(db, mission)
-            return self._record(db, mission, record_id)
+        return self._details(mission, [record_id])[0]
 
     def detail_many(self, mission, record_ids):
         require(isinstance(record_ids, list) and 1 <= len(record_ids) <= MAX_DETAIL_IDS,
                 f"record_ids must be an array of 1 to {MAX_DETAIL_IDS} exact record IDs")
         require(all(isinstance(record_id, str) for record_id in record_ids), "invalid record ID")
         require(len(set(record_ids)) == len(record_ids), "duplicate record ID")
+        return {"records": self._details(mission, record_ids)}
+
+    def _details(self, mission, record_ids):
         with self._db() as db:
-            self._mission(db, mission)
-            return {"records": [self._record(db, mission, record_id) for record_id in record_ids]}
+            current = self._mission(db, mission)
+            now = time.time()
+            records = [self._record(db, mission, record_id) for record_id in record_ids]
+            self._add_correction_links(db, mission, records)
+            self._add_intent_readiness(db, current, now, records)
+            return records
 
     def export_markdown(self, mission):
         with self._db() as db:
