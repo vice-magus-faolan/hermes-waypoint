@@ -33,6 +33,10 @@ Establish the retained origin, goal, acceptance, constraints, native owner and r
 
 Store concise relevant summaries only: no secrets, transcripts, arbitrary tool arguments or unrelated output. There is no automatic redaction guarantee, automatic capture, model spending, scheduling or native task completion.
 
+Ordinary append needs no reservation. Use exact existing same-mission record IDs in `refs` and put URLs, artifact paths and evidence task pointers in `text`. Share useful record IDs early with peers through existing native Kanban comments on the owning card so readers can retrieve evidence and corrections directly.
+
+Page rows show up to four direct incoming `correction_links` from newer challenges and supersessions, newest append first, with exact total and omitted counts. A challenge may reference supporting evidence rather than dispute it. A link does not mean anyone accepted a correction. For more, page through both `kind: "challenge"` and `kind: "supersession"` using `next_offset`. Inspect `refs` and retrieve full `detail` for relevant IDs.
+
 ## Suspend, resume and transition
 
 Distinguish a **failed approach** (negative evidence), **blocked native task**, **exhausted allowance**, **suspended mission** and **cancelled mission**. A blocked method does not make all independent investigation impossible, but no label authorizes bypassing a refusal.

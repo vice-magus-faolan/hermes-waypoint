@@ -112,8 +112,9 @@ class NativePluginTests(unittest.TestCase):
         # must not redirect this tool's writes or impersonate the mission owner.
         with patch.dict(os.environ, {'ADAPTIVE_PROFILE': 'operator',
                                      'ADAPTIVE_STORE': str(self.root / 'unused' / self.path.name)}):
+            source = 'https://example.invalid/parser-log'
             reply = self.call(action='append', mission='native-regression', kind='evidence',
-                              text='Failure persists without cache', polarity='negative')
+                              text=f'Failure persists without cache. Log: {source}', polarity='negative')
             self.assertTrue(reply['ok'], reply)
             record_id = reply['result']
             denied = self.call(action='append', mission='native-regression', kind='hint',
@@ -123,9 +124,35 @@ class NativePluginTests(unittest.TestCase):
         self.assertTrue(detail['ok'], detail)
         self.assertEqual(detail['result']['author'], 'bound-investigator')
         self.assertEqual(detail['result']['polarity'], 'negative')
+        self.assertIn(source, detail['result']['text'])
+        linked = self.call(action='append', mission='native-regression', kind='fact',
+                           text='Cache is unnecessary to reproduce the failure', refs=[record_id])
+        self.assertTrue(linked['ok'], linked)
+        linked_detail = self.call(action='detail', mission='native-regression', record_id=linked['result'])
+        self.assertTrue(linked_detail['ok'], linked_detail)
+        self.assertEqual(linked_detail['result']['refs'], [record_id])
+
+        native_task = 'example/t_12345678'
+        for mission, extra, expected, hidden in (
+            ('native-regression', dict(refs=[source]), ('refs', 'record IDs', 'text'), source),
+            ('native-regression', dict(native_task=native_task), ('native_task', 'intent', 'text'), native_task),
+            ('other-mission', dict(refs=[record_id]), ('cross-mission',), record_id),
+        ):
+            with self.subTest(mission=mission, expected=expected):
+                before = self.call(action='status', mission=mission)['result']
+                rejected = self.call(action='append', mission=mission, kind='evidence',
+                                     text='Synthetic rejected append', **extra)
+                self.assertFalse(rejected['ok'], rejected)
+                for fragment in expected:
+                    self.assertIn(fragment, rejected['error'])
+                self.assertNotIn(hidden, rejected['error'])
+                after = self.call(action='status', mission=mission)['result']
+                for field in ('steps_used', 'records', 'reservations'):
+                    self.assertEqual(after[field], before[field])
         foreign = self.call(action='detail', mission='other-mission', record_id=record_id)
         self.assertFalse(foreign['ok'], foreign)
-        self.assertEqual(self.call(action='status', mission='native-regression')['result']['steps_used'], 1)
+        status = self.call(action='status', mission='native-regression')['result']
+        self.assertEqual((status['steps_used'], status['records'], status['reservations']), (2, 2, 0))
         self.assertEqual(self.call(action='page', mission='other-mission')['result']['total'], 0)
         self.assertFalse((self.root / 'unused').exists())
 
@@ -134,10 +161,68 @@ class NativePluginTests(unittest.TestCase):
         self.discover('adaptive')
         page = self.call(action='page', mission='native-regression')
         self.assertTrue(page['ok'], page)
-        self.assertEqual(page['result']['total'], 1)
+        self.assertEqual(page['result']['total'], 2)
         self.assertEqual(page['result']['records'][0]['id'], record_id)
         # Native discovery is not permission to initialize a native task/session DB.
         self.assertFalse(any(p.name in {'kanban.db', 'state.db'} for p in self.home.rglob('*')))
+
+    def test_native_page_direct_correction_links(self):
+        from board_store import Store
+
+        store = Store.initialize(self.path)
+        for mission in ('local', 'foreign'):
+            store.create(mission, actor='operator', origin='Synthetic native test',
+                         goal='Browse evidence', acceptance='Direct links stay mission scoped')
+        self.discover('adaptive')
+
+        def append(kind, text, refs=(), mission='local'):
+            reply = self.call(action='append', mission=mission, kind=kind, text=text, refs=list(refs))
+            self.assertTrue(reply['ok'], reply)
+            return reply['result']
+
+        first = append('assumption', 'Earlier assumption')
+        evidence = append('evidence', 'Synthetic observation')
+        full_text = 'Synthetic assumption. ' * 12
+        target = append('assumption', full_text, [evidence])
+        last = append('assumption', 'Later assumption')
+        append('fact', 'Non-correction reference', [evidence, target])
+        pointers = []
+        for kind in ('challenge', 'supersession', 'supersession', 'challenge', 'supersession'):
+            refs = [target, evidence] if kind == 'challenge' else [target]
+            correction = append(kind, 'Direct reference', refs)
+            pointers.append(dict(id=correction, kind=kind))
+        append('supersession', 'Indirect reference', [pointers[-1]['id']])
+        append('supersession', 'Unrelated local reference', [first])
+        foreign = append('assumption', 'Foreign assumption', mission='foreign')
+        append('supersession', 'Foreign correction', [foreign], mission='foreign')
+
+        head = self.call(action='page', mission='local', kind='assumption', limit=1)
+        self.assertTrue(head['ok'], head)
+        self.assertEqual(head['result']['next_offset'], 1)
+        self.assertEqual([record['id'] for record in head['result']['records']], [first])
+
+        reply = self.call(action='page', mission='local', kind='assumption',
+                          offset=head['result']['next_offset'], limit=2)
+        self.assertTrue(reply['ok'], reply)
+        page = reply['result']
+        self.assertEqual({key: page[key] for key in ('total', 'offset', 'returned', 'omitted', 'next_offset')},
+                         dict(total=3, offset=1, returned=2, omitted=1, next_offset=None))
+        row, untouched = page['records']
+        self.assertEqual([row['id'], untouched['id']], [target, last])
+        self.assertEqual(row['correction_links'], dict(links=list(reversed(pointers[1:])), total=5, omitted=1))
+        self.assertEqual(untouched['correction_links'], dict(links=[], total=0, omitted=0))
+        self.assertEqual(row['refs'], [evidence])
+        self.assertEqual(row['text'], full_text[:160])
+        self.assertEqual(row['text_omitted_chars'], len(full_text) - 160)
+        detail = self.call(action='detail', mission='local', record_id=target)
+        self.assertTrue(detail['ok'], detail)
+        self.assertEqual(detail['result']['text'], full_text)
+        self.assertEqual(detail['result']['refs'], [evidence])
+        self.assertNotIn('correction_links', detail['result'])
+        evidence_page = self.call(action='page', mission='local', kind='evidence')
+        self.assertTrue(evidence_page['ok'], evidence_page)
+        self.assertEqual(evidence_page['result']['records'][0]['correction_links'],
+                         dict(links=[pointers[3], pointers[0]], total=2, omitted=0))
 
     def test_native_installer_disabled_enable_disable_and_profile_multiplex(self):
         from hermes_cli import plugins_cmd

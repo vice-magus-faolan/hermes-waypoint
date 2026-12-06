@@ -38,13 +38,18 @@ Read `status`, a bounded `page`, then `detail` for pertinent IDs. Only submit a 
 
 ```sh
 python3 mission.py adaptive --action append --mission parser-investigation \
-  --payload '{"kind":"assumption","text":"Cache may cause the failure"}'
-python3 mission.py adaptive --action page --mission parser-investigation
+  --payload '{"kind":"evidence","text":"The parse failed without cache. Log: https://example.invalid/parser-log"}'
+python3 mission.py adaptive --action page --mission parser-investigation \
+  --payload '{"kind":"evidence"}'
 ```
 
 Kinds: `evidence`, `assumption`, `fact`, `intent`, `hint`, `challenge`, `supersession`. Text permits 1–2,000 decoded characters (not bytes); newline is allowed, other nonprinting characters are not. CLI payloads separately have a 16 KiB UTF-8 cap. Facts require evidence references; challenges require a target plus evidence. Linkage proves recording, not correct interpretation. Supersession adds a linked successor without erasing history. Owner-only hints convey approved guidance, not permissions.
 
 An intent may point to an existing native task using `native_task: "board/t_12345678"`. Syntax is checked, task existence/ownership is not inferred. Observations and proposals do not need a coordinator's approval, but executable work must retain its real native assignee, workspace, review and effect boundaries.
+
+Ordinary append needs no reservation. Use exact existing record IDs from the same mission in `refs`. Put URLs, artifact paths and evidence task pointers in `text`. Share useful record IDs early with peers through existing native Kanban comments on the owning card so readers can retrieve evidence and corrections directly.
+
+Each page row's `correction_links` shows up to four newer `challenge` or `supersession` records that directly reference it, newest append first, with exact `total` and `omitted` counts. A challenge may reference supporting evidence rather than dispute it. A link does not mean anyone accepted a correction. For more, browse `page` with `kind` set to `challenge` and again with `kind` set to `supersession`, following `next_offset`. Inspect `refs` and retrieve full `detail` for relevant IDs.
 
 Reservations avoid duplicate investigation, not competing native writers:
 

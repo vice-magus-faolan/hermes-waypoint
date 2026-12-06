@@ -24,18 +24,31 @@ def register(ctx):
     app.store()  # validate binding only; no connection/initialization
     schema = {
         "name": "mission_knowledge",
-        "description": "Explicit sanitized mission understanding; not task/workspace authority. Read relevant pages before contributing. Evidence is recorded, not verified.",
+        "description": (
+            "Record sanitized mission knowledge and read relevant pages before contributing. "
+            "Evidence is recorded, not verified, and grants no task or workspace authority. "
+            'Append example: {"action":"append","mission":"parser-investigation","kind":"evidence",'
+            '"text":"The parse failed without cache. Log: https://example.invalid/parser-log"} '
+            "Ordinary append needs no reservation. Use exact existing Waypoint record IDs from "
+            "the same mission in refs. Put URLs and artifact paths in text. Use native_task only "
+            "for intent records and put task pointers in text when appending evidence. "
+            "For page, omit kind to browse all records or supply one kind to filter."
+        ),
         "parameters": {
             "type": "object",
             "properties": {
                 "action": {"type": "string", "enum": list(ACTIONS)},
                 "mission": {"type": "string"},
-                "kind": {"type": "string"}, "text": {"type": "string", "maxLength": 2000},
-                "refs": {"type": "array", "items": {"type": "string"}, "maxItems": 16},
+                "kind": {"type": "string", "description": "Record kind for append or optional filter for page."},
+                "text": {"type": "string", "maxLength": 2000,
+                         "description": "Sanitized record text, including any URLs, artifact paths or evidence task pointers."},
+                "refs": {"type": "array", "items": {"type": "string"}, "maxItems": 16,
+                         "description": "Exact existing Waypoint record IDs from the same mission."},
                 "polarity": {"type": "string", "enum": ["positive", "negative", "unknown"]},
-                "native_task": {"type": "string"}, "intent": {"type": "string"},
+                "native_task": {"type": "string", "description": "Optional board/t_<id> pointer for an intent."},
+                "intent": {"type": "string"},
                 "token": {"type": "string"}, "ttl": {"type": "integer", "minimum": 1, "maximum": 300},
-                "record_id": {"type": "string"},
+                "record_id": {"type": "string", "description": "Exact Waypoint record ID to retrieve with detail."},
                 "offset": {"type": "integer", "minimum": 0, "maximum": 128},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 20},
             },

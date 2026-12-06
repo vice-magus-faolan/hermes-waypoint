@@ -24,6 +24,8 @@ MAX_SECONDS = 3600
 KINDS = {"evidence", "fact", "assumption", "intent", "hint", "challenge", "supersession"}
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}\Z")
 REF_RE = re.compile(r"r_[a-f0-9]{32}\Z")
+REF_ERROR = ("refs must contain exact existing Waypoint record IDs from this mission. "
+             "Put URLs and artifact paths in text.")
 TASK_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}/t_[a-f0-9]{8,32}\Z")
 SCHEMA = """
 CREATE TABLE missions (
@@ -217,8 +219,8 @@ class Store:
             self._grant(db, mission, actor, reason, now, seconds, additional_steps, now + seconds, budget)
 
     @staticmethod
-    def _record(db, mission, record_id):
-        require(isinstance(record_id, str) and REF_RE.fullmatch(record_id), "invalid record ID")
+    def _record(db, mission, record_id, *, invalid_id="invalid record ID"):
+        require(isinstance(record_id, str) and REF_RE.fullmatch(record_id), invalid_id)
         row = db.execute("SELECT * FROM records WHERE mission=? AND id=?",
                          (mission, record_id)).fetchone()
         require(row is not None, "unknown or cross-mission reference")
@@ -231,9 +233,9 @@ class Store:
         require(isinstance(kind, str) and kind in KINDS, "unknown kind")
         bounded(text, 1, MAX_TEXT, "text")
         require(isinstance(refs, (list, tuple)) and len(refs) <= 16, "invalid references")
-        require(all(isinstance(ref, str) for ref in refs), "invalid reference")
+        require(all(isinstance(ref, str) for ref in refs), REF_ERROR)
         require(len(set(refs)) == len(refs), "duplicate reference")
-        previous = [self._record(db, mission["id"], ref) for ref in refs]
+        previous = [self._record(db, mission["id"], ref, invalid_id=REF_ERROR) for ref in refs]
         require(isinstance(polarity, str) and polarity in {"positive", "negative", "unknown"},
                 "invalid polarity")
         self._relationships(mission, actor, kind, previous, native_task)
@@ -257,7 +259,8 @@ class Store:
             require(native_task is None or isinstance(native_task, str) and TASK_RE.fullmatch(native_task),
                     "invalid native task reference")
         else:
-            require(native_task is None, "only intent may reference a native task")
+            require(native_task is None,
+                    "native_task is only for intent records. Put evidence task pointers in text.")
 
     @staticmethod
     def _insert(db, record):
@@ -352,10 +355,35 @@ class Store:
             for record in records:
                 record["text_omitted_chars"] = max(0, len(record["text"]) - 160)
                 record["text"] = record["text"][:160]
+            self._add_correction_links(db, mission, records)
             following = offset + len(records)
             return {"total": total, "offset": offset, "returned": len(records),
                     "omitted": total - len(records),
                     "next_offset": following if following < total else None, "records": records}
+
+    @staticmethod
+    def _add_correction_links(db, mission, records):
+        """Decorate page rows with direct incoming refs, not correction verdicts."""
+        if not records:
+            return
+        by_id = {}
+        for record in records:
+            by_id[record["id"]] = record["correction_links"] = {"links": [], "total": 0, "omitted": 0}
+        # Appends can reference only existing records in the same mission. Scan its
+        # lifetime-bounded correction rows once, independently of the page filter.
+        corrections = db.execute(
+            "SELECT id, kind, refs FROM records "
+            "WHERE mission=? AND kind IN ('challenge', 'supersession') ORDER BY seq DESC", (mission,))
+        for correction in corrections:
+            for ref in json.loads(correction["refs"]):
+                summary = by_id.get(ref)
+                if summary is None:
+                    continue
+                summary["total"] += 1
+                if len(summary["links"]) < 4:
+                    summary["links"].append({"id": correction["id"], "kind": correction["kind"]})
+                else:
+                    summary["omitted"] += 1
 
     def detail(self, mission, record_id):
         with self._db() as db:
