@@ -88,7 +88,7 @@ Evidence remains available through the standalone CLI. See [read, deactivate and
 
 ## Compatibility checks
 
-Waypoint is tested with Python 3.14 and unmodified Hermes at two fixed revisions. Keep v0.23.3 as the compatibility floor; these checks do not imply support for every other release.
+The compatibility suite uses Python 3.14 and unmodified Hermes at two fixed revisions. The floor is v0.23.3; these checks do not imply support for every other release.
 
 | CI job | Hermes tag | Expected commit |
 | --- | --- | --- |
