@@ -249,7 +249,11 @@ class NativePluginTests(unittest.TestCase):
 
         first = append('assumption', 'Earlier assumption')
         evidence = append('evidence', 'Synthetic observation')
-        full_text = 'Synthetic assumption. ' * 12
+        full_text = (
+            'The parser does not require a cache. The offline run reached the same parser stage '
+            'with cache access disabled, so cache availability is not a prerequisite for that stage. '
+            'Source: https://example.invalid/stale-citation'
+        )
         target = append('assumption', full_text, [evidence])
         last = append('assumption', 'Later assumption')
         failed_text = 'Cache bypass did not resolve the issue. Log: https://example.invalid/cache-bypass'
@@ -257,10 +261,14 @@ class NativePluginTests(unittest.TestCase):
                               text=failed_text, polarity='negative', refs=[target])
         append('fact', 'Non-correction reference', [evidence, target])
         pointers = []
-        for kind in ('challenge', 'supersession', 'supersession', 'challenge', 'supersession'):
+        for kind in ('challenge', 'supersession', 'supersession', 'challenge'):
             refs = [target, evidence, failed] if kind == 'challenge' else [target]
             correction = append(kind, 'Direct reference', refs)
             pointers.append(dict(id=correction, kind=kind))
+        citation_fix = ('Citation only: use https://example.invalid/parser-run instead. '
+                        'The cache finding still stands.')
+        supersession_id = append('supersession', citation_fix, [target])
+        pointers.append(dict(id=supersession_id, kind='supersession'))
         append('supersession', 'Indirect reference', [pointers[-1]['id']])
         append('supersession', 'Unrelated local reference', [first])
         foreign = append('assumption', 'Foreign assumption', mission='foreign')
@@ -289,8 +297,8 @@ class NativePluginTests(unittest.TestCase):
         self.assertEqual(evidence_page['result']['records'][0]['correction_links'],
                          dict(links=[pointers[3], pointers[0]], total=2, omitted=0))
 
-        # A recipient with only the target ID can retrieve the challenge and
-        # its supporting failed approach without browsing either kind of page.
+        # A recipient with only the target ID can read what actually changed
+        # and retrieve supporting negative evidence without browsing pages.
         store.pause('local', actor='operator', reason='Synthetic pause')
         before = self.path.read_bytes()
         request = dict(action='detail', mission='local')
@@ -300,12 +308,16 @@ class NativePluginTests(unittest.TestCase):
             **{key: value for key, value in row.items() if key != 'text_omitted_chars'},
             'text': full_text,
         })
-        challenge_id = detail['result']['correction_links']['links'][1]['id']
-        self.assertEqual(challenge_id, pointers[3]['id'])
-        challenge = self.call(**request, record_id=challenge_id)
-        self.assertTrue(challenge['ok'], challenge)
-        self.assertEqual(challenge['result']['refs'], [target, evidence, failed])
-        support = self.call(**request, record_ids=challenge['result']['refs'][1:])
+        links = detail['result']['correction_links']['links']
+        followup = self.call(**request, record_ids=[link['id'] for link in links[:2]])
+        self.assertTrue(followup['ok'], followup)
+        supersession, challenge = followup['result']['records']
+        self.assertEqual(supersession['id'], supersession_id)
+        self.assertEqual(supersession['refs'], [target])
+        self.assertEqual(supersession['text'], citation_fix)
+        self.assertEqual(challenge['id'], pointers[3]['id'])
+        self.assertEqual(challenge['refs'], [target, evidence, failed])
+        support = self.call(**request, record_ids=challenge['refs'][1:])
         self.assertTrue(support['ok'], support)
         original, failed_approach = support['result']['records']
         self.assertEqual(original['id'], evidence)
