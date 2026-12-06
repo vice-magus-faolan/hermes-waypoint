@@ -6,7 +6,7 @@ Waypoint gives Hermes sessions and explicitly participating profiles a shared pl
 - Use **managed** work when the implementation is understood and needs native specialist tasks or independent review. Native Kanban owns executable work, workspace ownership and review.
 - Use **adaptive** work when uncertainty makes shared investigation evidence worth keeping. Return to direct or managed work once the uncertainty is resolved.
 
-Waypoint 0.1.0-alpha.1 is an opt-in alpha. Use a private store with trusted participants who have authorized access to it. Actor labels identify contributors. Anyone with filesystem write access can modify the store. Record sanitized summaries and treat stored text as untrusted evidence. See [store trust and profile isolation](OPERATIONS.md#store-trust-and-profile-isolation).
+Waypoint 0.1.0-alpha.1 is an opt-in alpha for trusted participants with authorized access to a private store. Actor labels are for attribution, not proof of identity. See [Limits](#limits) before sharing a store.
 
 ## First mission
 
@@ -14,7 +14,9 @@ Waypoint 0.1.0-alpha.1 is an opt-in alpha. Use a private store with trusted part
 
 Use Python 3.14 and one of the [pinned Hermes versions](#compatibility-checks). Choose a fresh profile name, or use an existing named profile you are authorized to configure and skip the create command.
 
-The [v0.1.0-alpha.1 prerelease](https://github.com/vice-magus-faolan/hermes-waypoint/releases/tag/v0.1.0-alpha.1) is private. This quickstart pins a newer reviewed preview commit. Your normal Git access to the private repository must already work. Run these blocks in the same dedicated shell so an unexpected error stops the walkthrough.
+The [v0.1.0-alpha.1 prerelease](https://github.com/vice-magus-faolan/hermes-waypoint/releases/tag/v0.1.0-alpha.1) is private. This quickstart pins a newer reviewed preview commit. Your normal Git access to the private repository must already work.
+
+Before pasting the first block, type `bash` to start a separate Bash process. Run all five steps in that same child shell so the variables carry over. `set -e` and the preflight's `exit` can end the child on error without closing your everyday shell. If that happens, stop and check what completed before continuing.
 
 ```sh
 set -e
@@ -102,7 +104,15 @@ Stop participating sessions, then disable Waypoint in the selected profile.
 hermes -p "$profile" plugins disable hermes-waypoint
 ```
 
-Evidence remains available through the standalone CLI. See [read, deactivate and troubleshoot](OPERATIONS.md#read-deactivate-and-troubleshoot), [suspend or resume a mission](OPERATIONS.md#suspend-and-explicitly-resume-the-same-mission) and [backup and recovery](OPERATIONS.md#backup-version-pinned-recovery-and-rollback).
+Type `exit` to return to your original shell. Evidence remains available through the standalone CLI. See [read, deactivate and troubleshoot](OPERATIONS.md#read-deactivate-and-troubleshoot), [suspend or resume a mission](OPERATIONS.md#suspend-and-explicitly-resume-the-same-mission) and [backup and recovery](OPERATIONS.md#backup-version-pinned-recovery-and-rollback).
+
+## Limits
+
+- Actor labels attribute records; they do not authenticate users or grant or restrict access. Rely on filesystem permissions, and share only with trusted participants. Waypoint does not isolate hostile users or provide tamper-evident history. Anyone with filesystem write access can modify the store.
+- Waypoint does not automatically redact secrets. Record only sanitized summaries and treat stored or exported text as untrusted evidence.
+- Reservation leases and mission mutation windows use the host's wall clock. Clock changes can make them expire earlier or later than expected.
+
+See [store trust and profile isolation](OPERATIONS.md#store-trust-and-profile-isolation) for safe setup and sharing.
 
 ## Compatibility checks
 
@@ -113,9 +123,9 @@ The compatibility suite uses Python 3.14 and unmodified Hermes at two fixed revi
 | `standalone-tests` | `v0.23.3` | `caafe5389ae585ef77387a962aee05b1bcf17029` |
 | `standalone-tests-current` | `v0.23.6` | `a6d60eda2aa6d0bf59189a79647ca8e35600a141` |
 
-The [workflow](.github/workflows/tests.yml) runs on PR heads and main pushes. Both jobs use their pinned upstream `uv.lock` and run native validation, Doctor and the full product suite offline with a read-only committed source snapshot and disposable non-root state. The native suite exercises install, enable, disable and scoped dispatch with local Git fixtures and temporary profile homes.
+The [workflow](.github/workflows/tests.yml) tests GitHub's proposed merge result for a pull request and the pushed commit for a push to `main`. Both jobs use their pinned upstream `uv.lock` and run native validation, Doctor and the full product suite offline with a read-only committed source snapshot and disposable non-root state. The native suite exercises install, enable, disable and scoped dispatch with local Git fixtures and temporary profile homes.
 
-`standalone-tests-current` then follows the First mission shell blocks in the same container. It installs from a local Git fixture reconstructed from the documented preview archive, checks disabled and enabled tool registration in a fresh named profile, and dispatches the documented append, page and detail requests directly through the native registry. The chat instructions above are for your own Hermes session. CI coverage ends at local installation and tool dispatch, without exercising private Git authentication, a live gateway or model responses.
+Both jobs then follow the First mission shell blocks in the same container. The walkthrough installs from a local Git fixture reconstructed from the documented preview archive, checks tool registration after install, enable and disable in a fresh named profile, and dispatches the documented append, page and detail requests directly through the native registry. The chat instructions above are for your own Hermes session. CI coverage ends at local installation and tool dispatch, without exercising private Git authentication, a live gateway or model responses.
 
 On a Docker-capable contributor host, prepare a fresh owned directory for the committed snapshot and build both images.
 
@@ -139,6 +149,6 @@ WAYPOINT_TEST_IMAGE=hermes-waypoint-tests:0.23.6 WAYPOINT_TEST_PROJECT=waypoint-
   bash scripts/verify-docker.sh ../waypoint-test-source
 ```
 
-If cached uv seed data is stale, rerun the affected image's build command with `--no-cache`, retaining the same tag and commit inputs. Rerun its verifier command with the rebuilt image and a fresh project label.
+If `test_native_installer_disabled_enable_disable_and_profile_multiplex` fails in the offline verifier with `Failed to fetch: https://pypi.org/simple/wheel/`, the image may have stale uv seed data. Rebuild the affected image with `--no-cache`, retaining the same tag and commit inputs, then rerun the verifier with the rebuilt image and a fresh project label. Diagnose other dependency errors separately.
 
 Maintainer `jabez007`. See [NOTICE](NOTICE.md) and [LICENSE](LICENSE) for MIT/Pwn Board attribution and CAIRN's conceptual influence.
