@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -36,34 +37,39 @@ class NativePluginTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.home = self.root / 'isolated-home'
-        self.plugin = self.home / 'plugins' / 'hermes-waypoint'
-        self.plugin.mkdir(parents=True)
-        # Copy only declared product inputs, never ignored files, caches,
-        # credentials or the retained recovery helpers from the checkout.
-        for name in ('__init__.py', 'plugin.yaml', 'mission.py', 'board_store.py'):
-            shutil.copyfile(ROOT / name, self.plugin / name)
-        shutil.copytree(ROOT / 'skills', self.plugin / 'skills')
-        (self.home / 'config.yaml').write_text(
-            'plugins:\n  enabled: [hermes-waypoint]\n', encoding='utf-8')
         self.path = self.root / 'mission-knowledge.sqlite3'
+        self.copy_plugin(self.home)
         token = set_hermes_home_override(self.home)
         self.addCleanup(reset_hermes_home_override, token)
         self.manager = PluginManager(scope_key=str(self.home))
         self.addCleanup(self.manager.unload)
 
-    def discover(self, mode):
+    def copy_plugin(self, home):
+        plugin = home / 'plugins' / 'hermes-waypoint'
+        plugin.mkdir(parents=True)
+        # Copy only declared product inputs, never ignored files, caches,
+        # credentials or the retained recovery helpers from the checkout.
+        for name in ('__init__.py', 'plugin.yaml', 'mission.py', 'board_store.py'):
+            shutil.copyfile(ROOT / name, plugin / name)
+        shutil.copytree(ROOT / 'skills', plugin / 'skills')
+        (home / 'config.yaml').write_text(
+            'plugins:\n  enabled: [hermes-waypoint]\n', encoding='utf-8')
+
+    def discover(self, mode, *, manager=None, actor='bound-investigator'):
         from hermes_cli.plugins import save_plugin_setting
+        if manager is None:
+            manager = self.manager
         save_plugin_setting('hermes-waypoint', ('binding',), dict(
-            mode=mode, store=str(self.path), actor='bound-investigator'))
+            mode=mode, store=str(self.path), actor=actor))
         # Poisoned ambient values must not leak into any native registration.
         with patch.dict(os.environ, {
             'ADAPTIVE_MODE': 'adaptive', 'ADAPTIVE_STORE': '/must-not-use/mission-knowledge.sqlite3',
             'ADAPTIVE_PROFILE': 'wrong-global-actor',
         }):
-            self.manager.discover_and_load()
-        matches = [p for p in self.manager.list_plugins()
+            manager.discover_and_load()
+        matches = [p for p in manager.list_plugins()
                    if p['key'] == 'hermes-waypoint']
-        self.assertEqual(len(matches), 1, self.manager.list_plugins())
+        self.assertEqual(len(matches), 1, manager.list_plugins())
         plugin = matches[0]
         self.assertTrue(plugin['enabled'], plugin)
         self.assertIsNone(plugin['error'], plugin)
@@ -73,6 +79,40 @@ class NativePluginTests(unittest.TestCase):
 
     def call(self, **arguments):
         return json.loads(self.registry.dispatch('mission_knowledge', arguments))
+
+    def readiness_profiles(self):
+        from hermes_cli.plugins import PluginManager
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        self.assertEqual(self.discover('adaptive')['tools'], 1)
+        peer = self.root / 'peer-home'
+        self.copy_plugin(peer)
+        manager = PluginManager(scope_key=str(peer))
+        self.addCleanup(manager.unload)
+        token = set_hermes_home_override(peer)
+        try:
+            self.assertEqual(self.discover('adaptive', manager=manager, actor='peer-investigator')['tools'], 1)
+        finally:
+            reset_hermes_home_override(token)
+
+        clock = SimpleNamespace(now=1_800_000_000.0)
+        # Advance only Waypoint's clock in each loaded scope, not Hermes's clock.
+        for home in (self.home, peer):
+            source = home / 'plugins' / 'hermes-waypoint' / 'board_store.py'
+            modules = [module for module in tuple(sys.modules.values())
+                       if getattr(module, '__file__', None) == str(source)]
+            self.assertEqual(len(modules), 1, source)
+            board_store, = modules
+            self.enterContext(patch.object(board_store, 'time', SimpleNamespace(time=lambda: clock.now)))
+        return peer, clock, board_store.Store.initialize(self.path)
+
+    def scoped_call(self, home, **arguments):
+        return json.loads(self.registry.dispatch('mission_knowledge', arguments, scope=str(home)))
+
+    def scoped_result(self, home, **arguments):
+        reply = self.scoped_call(home, **arguments)
+        self.assertTrue(reply['ok'], reply)
+        return reply['result']
 
     def test_native_direct_and_managed_have_no_tool_or_domain_state(self):
         for mode in ('direct', 'managed'):
@@ -165,6 +205,64 @@ class NativePluginTests(unittest.TestCase):
         self.assertEqual(page['result']['records'][0]['id'], record_id)
         # Native discovery is not permission to initialize a native task/session DB.
         self.assertFalse(any(p.name in {'kanban.db', 'state.db'} for p in self.home.rglob('*')))
+
+    def test_native_hot_journal_recovers_on_public_read(self):
+        from board_store import Store
+
+        mission = 'hot-journal'
+        store = Store.initialize(self.path)
+        store.create(mission, actor='operator', origin='Synthetic native test',
+                     goal='Keep the committed goal', acceptance='Recover the committed record', steps=12)
+        self.discover('adaptive')
+
+        def public(action, **fields):
+            reply = self.call(action=action, mission=mission, **fields)
+            self.assertTrue(reply['ok'], reply)
+            return reply['result']
+
+        committed_text = 'Committed observation before the crash'
+        committed = public('append', kind='evidence', text=committed_text)
+        status = public('status')
+        self.assertEqual((status['goal'], status['step_budget'], status['steps_used'], status['records']),
+                         ('Keep the committed goal', 12, 1, 1))
+        page = public('page')
+        result = subprocess.run([sys.executable, '-B', '-c', """
+import os
+import sqlite3
+import sys
+
+db = sqlite3.connect(sys.argv[1])
+assert db.execute('PRAGMA journal_mode=DELETE').fetchone() == ('delete',)
+db.execute('PRAGMA cache_size=4')
+db.execute('PRAGMA cache_spill=ON')
+db.execute('BEGIN IMMEDIATE')
+mission = sys.argv[2]
+db.execute("UPDATE missions SET goal='Uncommitted goal', step_budget=99, steps_used=98 WHERE id=?",
+           (mission,))
+db.executemany(
+    "INSERT INTO records (mission,id,seq,author,kind,text,refs,polarity,created) "
+    "VALUES (?,?,?,'crashed-writer','evidence',?,'[]','unknown',0)",
+    ((mission, f'r_{index:032x}', index + 1, 'Uncommitted observation ' * 64)
+     for index in range(32)),
+)
+os._exit(0)
+""", str(self.path), mission], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        journal = self.path.with_name(self.path.name + '-journal')
+        self.assertTrue(journal.is_file())
+        self.assertGreater(journal.stat().st_size, 512)
+        with journal.open('rb') as stream:
+            header = stream.read(12)
+        self.assertEqual(header[:8], bytes.fromhex('d9d505f920a163d7'))
+        self.assertGreater(int.from_bytes(header[8:], 'big'), 0)
+
+        self.assertEqual(public('status'), status)
+        self.assertFalse(journal.exists(), 'the first read must recover the DELETE-mode journal')
+        self.assertEqual(public('page'), page)
+        self.assertEqual(public('detail', record_id=committed)['text'], committed_text)
+        appended = public('append', kind='fact', text='Observation after recovery', refs=[committed])
+        self.assertEqual([row['id'] for row in public('page')['records']], [committed, appended])
+        self.assertEqual(public('status'), dict(status, steps_used=2, records=2))
 
     def test_native_batched_detail(self):
         from board_store import Store
@@ -327,6 +425,164 @@ class NativePluginTests(unittest.TestCase):
         self.assertEqual(failed_approach['refs'], [target])
         self.assertEqual(failed_approach['polarity'], 'negative')
         self.assertEqual(self.path.read_bytes(), before)
+
+    def test_native_peer_intent_readiness_and_evidence_links(self):
+        peer, clock, store = self.readiness_profiles()
+        for mission in ('shared', 'foreign'):
+            store.create(mission, actor='operator', origin='Synthetic native test',
+                         goal='Compare investigation attempts', acceptance='Read peer contributions')
+
+        def shared(home, action, **fields):
+            return self.scoped_result(home, action=action, mission='shared', **fields)
+
+        full_text = 'Check the parser without caching. ' * 8
+        held, fresh, elapsed, filed = [
+            shared(home, 'append', kind='intent', text=content)
+            for home, content in ((self.home, 'Long investigation'), (peer, 'New investigation'),
+                                  (peer, 'Short investigation'), (self.home, full_text))
+        ]
+        active_lease = shared(self.home, 'reserve', intent=held, ttl=60)
+        short_lease = shared(peer, 'reserve', intent=elapsed, ttl=5)
+        attempt = shared(peer, 'reserve', intent=filed, ttl=60)
+        unrelated = shared(self.home, 'append', kind='evidence', text='Unrelated negative result',
+                           polarity='negative')
+        negative = shared(peer, 'finish', intent=filed, token=attempt['token'],
+                          text='The failure persists without caching.', polarity='negative')
+        manual = shared(self.home, 'append', kind='evidence', text='A separate negative observation',
+                        polarity='negative', refs=[filed])
+        other_links = [dict(id=shared(peer, 'append', kind='evidence', text='Follow-up observation',
+                                     polarity=polarity, refs=[filed]), polarity=polarity)
+                       for polarity in ('unknown', 'positive', 'unknown')]
+        shared(peer, 'append', kind='evidence', text='Indirect reference', polarity='negative', refs=[negative])
+        supersession = shared(self.home, 'append', kind='supersession',
+                              text='Non-evidence reference', refs=[filed])
+        challenge = shared(peer, 'append', kind='challenge',
+                           text='Question the filed intent', refs=[filed, manual])
+        foreign = self.scoped_result(peer, action='append', mission='foreign', kind='intent', text='Other mission')
+        foreign_evidence = self.scoped_result(self.home, action='append', mission='foreign', kind='evidence',
+                                              text='Foreign negative result', polarity='negative', refs=[foreign])
+
+        clock.now = short_lease['expires']
+        before = self.path.read_bytes()
+        status = shared(peer, 'status')
+        self.assertEqual((status['steps_used'], status['records'], status['reservations']), (16, 13, 3))
+        head = shared(peer, 'page', kind='intent', limit=2)
+        self.assertEqual(head['next_offset'], 2)
+        tail = shared(peer, 'page', kind='intent', offset=head['next_offset'], limit=2)
+        self.assertEqual({key: value for key, value in tail.items() if key != 'records'},
+                         dict(total=4, offset=2, returned=2, omitted=2, next_offset=None))
+        rows = head['records'] + tail['records']
+        self.assertEqual([row['id'] for row in rows], [held, fresh, elapsed, filed])
+        unfiltered = shared(peer, 'page', limit=5)['records']
+        self.assertEqual(unfiltered[:4], rows)
+        self.assertEqual(unfiltered[4]['id'], unrelated)
+        self.assertNotIn('readiness', unfiltered[4])
+        self.assertEqual(tail['records'][-1]['text'], full_text[:160])
+        self.assertEqual(tail['records'][-1]['text_omitted_chars'], len(full_text) - 160)
+        evidence_slice = shared(peer, 'page', kind='evidence', offset=3, limit=3)['records']
+        self.assertEqual([row['id'] for row in evidence_slice], [link['id'] for link in other_links])
+        foreign_page = self.scoped_result(peer, action='page', mission='foreign', kind='intent')
+        self.assertEqual([row['id'] for row in foreign_page['records']], [foreign])
+        history = shared(peer, 'export').splitlines()
+        with self.subTest(view='reservation history'):
+            self.assertIn(f'{held} / bound-investigator / expires {active_lease["expires"]} / held', history)
+            self.assertIn(f'{elapsed} / peer-investigator / expires {short_lease["expires"]} / elapsed', history)
+            self.assertIn(f'{filed} / peer-investigator / expires {attempt["expires"]} / filed', history)
+        empty = dict(links=[], total=0, omitted=0)
+        expected_readiness = dict(zip((held, fresh, elapsed, filed), (
+            dict(state='held', author='bound-investigator', expires=active_lease['expires'],
+                 filed_attempts=0, evidence_links=empty),
+            dict(state='available', filed_attempts=0, evidence_links=empty),
+            dict(state='available', filed_attempts=0, evidence_links=empty),
+            dict(state='available', filed_attempts=1, evidence_links=dict(
+                links=[dict(id=manual, polarity='negative'), dict(id=negative, polarity='negative'),
+                       *reversed(other_links[-2:])], total=5, omitted=1)),
+        )))
+        for row in rows:
+            with self.subTest(view='intent readiness', intent=row['id']):
+                self.assertEqual(row.get('readiness'), expected_readiness[row['id']])
+                self.assertIs(type(row['readiness']['filed_attempts']), int)
+        with self.subTest(view='scalar detail readiness'):
+            filed_detail = shared(peer, 'detail', record_id=filed)
+            self.assertEqual(filed_detail['text'], full_text)
+            self.assertEqual(filed_detail.get('readiness'), expected_readiness[filed])
+            self.assertEqual(filed_detail['readiness'], rows[-1]['readiness'])
+            pointer = filed_detail['readiness']['evidence_links']['links'][1]
+            self.assertEqual(pointer, dict(id=negative, polarity='negative'))
+            evidence = shared(peer, 'detail', record_id=pointer['id'])
+            self.assertEqual((evidence['polarity'], evidence['refs'], evidence['text']),
+                             ('negative', [filed], 'The failure persists without caching.'))
+            self.assertNotIn('readiness', evidence)
+        ordered = [filed, negative, held, elapsed]
+        batch = shared(peer, 'detail', record_ids=ordered)['records']
+        with self.subTest(view='batch detail readiness'):
+            self.assertEqual([row['id'] for row in batch], ordered)
+            self.assertEqual(batch[0]['text'], full_text)
+            self.assertEqual(batch[1], shared(peer, 'detail', record_id=negative))
+            self.assertNotIn('readiness', batch[1])
+            for row in (batch[0], *batch[2:]):
+                self.assertEqual(row.get('readiness'), expected_readiness[row['id']])
+                self.assertNotIn('token', row)
+        with self.subTest(view='detail correction links'):
+            self.assertEqual(batch[0].get('correction_links'), dict(
+                links=[dict(id=challenge, kind='challenge'), dict(id=supersession, kind='supersession')],
+                total=2, omitted=0))
+        with self.subTest(view='other mission'):
+            self.assertEqual(foreign_page['records'][0].get('readiness'), dict(
+                state='available', filed_attempts=0,
+                evidence_links=dict(links=[dict(id=foreign_evidence, polarity='negative')], total=1, omitted=0)))
+        self.assertEqual(self.scoped_call(peer, action='detail', mission='shared', record_id=foreign),
+                         dict(ok=False, error='unknown or cross-mission reference'))
+        self.assertEqual(shared(peer, 'status'), status)
+        self.assertEqual(self.path.read_bytes(), before)
+
+        stale = self.scoped_call(peer, action='finish', mission='shared', intent=elapsed,
+                                 token=short_lease['token'], text='Too late to file')
+        self.assertEqual(stale, dict(ok=False, error='stale or foreign reservation'))
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(shared(self.home, 'reserve', intent=elapsed)['author'], 'bound-investigator')
+        self.assertEqual(shared(self.home, 'reserve', intent=filed)['author'], 'bound-investigator')
+
+    def test_native_intent_readiness_when_mission_blocks_mutation(self):
+        peer, clock, store = self.readiness_profiles()
+        for mission, reason in (
+            ('deadline', 'time budget exhausted'), ('exhausted', 'step budget exhausted'),
+            ('paused', 'mission paused'), ('cancelled', 'mission cancelled'),
+        ):
+            with self.subTest(mission=mission):
+                store.create(mission, actor='operator', origin='Synthetic native test',
+                             goal='Read a blocked intent', acceptance='Keep mission history',
+                             steps=2 if mission == 'exhausted' else 10, seconds=20)
+                intent = self.scoped_result(self.home, action='append', mission=mission,
+                                            kind='intent', text='Check the failure path')
+                lease = self.scoped_result(peer, action='reserve', mission=mission, intent=intent, ttl=60)
+                if mission == 'deadline':
+                    clock.now = self.scoped_result(peer, action='status', mission=mission)['deadline']
+                    self.assertEqual(clock.now, lease['expires'])
+                elif mission == 'paused':
+                    store.pause(mission, actor='operator', reason='Operator review')
+                elif mission == 'cancelled':
+                    store.cancel(mission, actor='operator', reason='Investigation ended')
+
+                before = self.path.read_bytes()
+                status = self.scoped_result(peer, action='status', mission=mission)
+                self.assertEqual((status['steps_used'], status['records'], status['reservations']), (2, 1, 1))
+                self.assertEqual(status['time_expired'], mission == 'deadline')
+                page = self.scoped_result(peer, action='page', mission=mission, kind='intent')
+                detail = self.scoped_result(peer, action='detail', mission=mission, record_id=intent)
+                if mission == 'exhausted':
+                    history = self.scoped_result(peer, action='export', mission=mission).splitlines()
+                    self.assertIn(f'{intent} / peer-investigator / expires {lease["expires"]} / inactive', history)
+                denied = self.scoped_call(peer, action='reserve', mission=mission, intent=intent)
+                self.assertEqual(denied, dict(ok=False, error=reason))
+                self.assertEqual(self.scoped_result(peer, action='status', mission=mission), status)
+                self.assertEqual(self.path.read_bytes(), before)
+                row, = page['records']
+                self.assertEqual(row['id'], intent)
+                self.assertEqual(row.get('readiness'), dict(
+                    state='unavailable', reason=reason, filed_attempts=0,
+                    evidence_links=dict(links=[], total=0, omitted=0)))
+                self.assertEqual(detail.get('readiness'), row['readiness'])
 
     def test_native_installer_disabled_enable_disable_and_profile_multiplex(self):
         from hermes_cli import plugins_cmd
