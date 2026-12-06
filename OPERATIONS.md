@@ -2,46 +2,29 @@
 
 Maintainer: `jabez007`. Use only authorized profiles and private operator-owned mission storage. The plugin adds knowledge, not source-writing, native task ownership, model spending or permission grants. Installing it does not authorize activation.
 
-## Install disabled and configure a profile
+## Store trust and profile isolation
 
-Start with the [pinned native install command](README.md#install-and-deliberately-activate). Private Git access must already work through your normal approved Git authentication; do not put credentials in a clone URL or copy another profile's home. Installation uses `--no-enable`. The plugin has no extra Python dependencies.
+Follow the [first-mission quickstart](README.md#first-mission) for pinned installation, store creation and profile binding. Use approved Git authentication and keep credentials out of clone URLs. Initialization exclusively creates a 0600 `mission-knowledge.sqlite3` file in an existing operator-owned directory.
 
-Create a new store with the bundled standalone CLI from the release checkout. The parent must exist; initialization exclusively creates a 0600 file named `mission-knowledge.sqlite3` and refuses any existing file:
-
-```sh
-mkdir -m 700 ./private-mission
-export ADAPTIVE_STORE="$PWD/private-mission/mission-knowledge.sqlite3"
-export ADAPTIVE_PROFILE=operator
-python3 mission.py adaptive --action initialize
-python3 mission.py adaptive --action create --mission parser-investigation \
-  --payload '{"origin":"Operator-approved investigation","goal":"Find regression cause","acceptance":"Retain a disproven hypothesis with evidence","steps":40,"seconds":600}'
-```
-
-Protect the directory and backups using OS access controls. Actor labels are attribution, **not authentication or ACLs**. Same-UID participants are trusted. The owner CLI is an operator route subject to ordinary native permissions when invoked by an agent; a matching actor string alone is not a new authorization.
-
-Native registration uses **profile-scoped settings**, not process-global `ADAPTIVE_*`. Select an existing authorized profile, then set its whole binding in one operation. Replace the sample absolute path with your new store:
-
-```sh
-hermes -p investigator-a config set plugins.entries.hermes-waypoint.settings.binding \
-  '{"mode":"adaptive","store":"/absolute/private-mission/mission-knowledge.sqlite3","actor":"investigator-a"}'
-hermes -p investigator-a plugins enable hermes-waypoint --no-allow-tool-override
-hermes -p investigator-a plugins list
-```
+Protect the directory and backups using OS access controls. Actor labels attribute records. Filesystem permissions govern access, so only share the store with trusted participants, including any same-UID callers. Treat stored or exported text as untrusted evidence and submit only sanitized summaries. Use ordinary native permissions for any effects, including access to the operator CLI.
 
 For an explicitly participating second profile, install the same immutable revision with `--no-enable`, set the **same store path** with that profile's own actor label and enable there. Do not share `HERMES_HOME`, session/board databases, credentials or provider settings. Leave unrelated profiles unconfigured and disabled. Native registration snapshots one profile's complete binding; later environment/config changes do not redirect an existing tool. Use a new ordinary session after changing bindings. No hook captures output or injects mission graphs.
 
 `binding.mode` may be `direct`, `managed` or `adaptive`; missing binding defaults to direct. Direct/managed register no tool or bundled skill and touch no domain state. Setting mode does not perform or dispatch work. `ADAPTIVE_STORE` and `ADAPTIVE_PROFILE` remain explicit **standalone CLI** inputs only; CLI mode is its positional argument, independent of `ADAPTIVE_MODE`.
 
+## Standalone operator commands
+
+The examples below use `mission_cli` and `store` from the [quickstart](README.md#2-create-a-private-store-and-mission). In a new shell, set them to the absolute paths of the matching `mission.py` and the store you intend to operate on. Use the original mission owner's actor for owner actions. The quickstart uses `operator`.
+
+```sh
+waypoint() {
+  ADAPTIVE_STORE="$store" ADAPTIVE_PROFILE=operator python3 "$mission_cli" adaptive "$@"
+}
+```
+
 ## Participate without creating another task queue
 
 Start with `detail` when a peer shares an exact record ID. Otherwise, use `status` and a bounded `page` to find pertinent IDs. Only submit a deliberate, sanitized summary. Never store secrets, full transcripts, arbitrary tool arguments or unrelated output. There is no automatic redaction guarantee. Stored/exported Markdown is untrusted evidence, not instructions.
-
-```sh
-python3 mission.py adaptive --action append --mission parser-investigation \
-  --payload '{"kind":"evidence","text":"The parse failed without cache. Log: https://example.invalid/parser-log"}'
-python3 mission.py adaptive --action page --mission parser-investigation \
-  --payload '{"kind":"evidence"}'
-```
 
 Kinds: `evidence`, `assumption`, `fact`, `intent`, `hint`, `challenge`, `supersession`. Text permits 1–2,000 decoded characters (not bytes); newline is allowed, other nonprinting characters are not. CLI payloads separately have a 16 KiB UTF-8 cap. Facts require evidence references; challenges require a target plus evidence. Linkage proves recording, not correct interpretation. Supersession adds a linked successor without erasing history. Owner-only hints convey approved guidance, not permissions.
 
@@ -64,9 +47,9 @@ Before reserving, call `mission_knowledge(action='page', mission='parser-investi
 Readiness is a snapshot. A successful reserve provides the token required to file, and the writer checks current allowance and lease validity. Waypoint tracks investigation reservations. Native task assignment, workspace access, review and permission to perform effects still follow Hermes's native controls.
 
 ```sh
-python3 mission.py adaptive --action reserve --mission parser-investigation \
+waypoint --action reserve --mission parser-investigation \
   --payload '{"intent":"RETURNED_INTENT_ID","ttl":60}'
-python3 mission.py adaptive --action finish --mission parser-investigation \
+waypoint --action finish --mission parser-investigation \
   --payload '{"intent":"RETURNED_INTENT_ID","token":"RETURNED_TOKEN","text":"Failure persists without cache","polarity":"negative"}'
 ```
 
@@ -77,12 +60,12 @@ Replace placeholders with actual returned values. Leases last 1–300 seconds, c
 Owner CLI operations `pause`, `resume`, `create`, `cancel`, initialization and backup are **not model-facing tool actions**. A model cannot submit a grant through `mission_knowledge`. Any CLI execution still needs the caller's ordinary authority; this is not a security boundary against a trusted same-UID caller with arbitrary shell access.
 
 ```sh
-python3 mission.py adaptive --action pause --mission parser-investigation \
+waypoint --action pause --mission parser-investigation \
   --payload '{"reason":"Wait for an approved continuation window"}'
-python3 mission.py adaptive --action status --mission parser-investigation
-python3 mission.py adaptive --action export --mission parser-investigation
+waypoint --action status --mission parser-investigation
+waypoint --action export --mission parser-investigation
 # Only after a fresh legitimate owner/operator decision:
-python3 mission.py adaptive --action resume --mission parser-investigation \
+waypoint --action resume --mission parser-investigation \
   --payload '{"reason":"Owner approved remaining parser investigation","seconds":600,"additional_steps":10}'
 ```
 
@@ -108,11 +91,14 @@ Reserve enough steps for both reserve and finish. A final-step reservation canno
 
 `page` returns at most 20 records (default 10), an optional kind filter, total/returned/omitted counts and `next_offset`. Omitted includes all matching records outside that page, including earlier pages. Text previews are 160 characters with `text_omitted_chars`. For one complete record, use `detail` with `record_id`. If peers have shared several exact IDs, use `detail` with `record_ids` instead: supply one to four distinct IDs from the same mission. The response contains `records` in the order requested. If any ID is invalid or not in the mission, the entire request fails. Export includes all history for one bounded mission, not every mission. Operators must bound retained mission count; no automatic eviction is provided.
 
-```sh
-hermes -p investigator-a plugins disable hermes-waypoint
-```
+Use the [disable command](README.md#5-stop-or-read-later) for each participating profile. Existing sessions may retain loaded handlers, so stop callers and use Hermes's ordinary session unload lifecycle for immediate cessation. Deactivation does not remove knowledge or restore spent allowances. If Hermes reports a gateway reload or restart requirement, follow your separately authorized runtime policy.
 
-Disable each participating profile deliberately. Existing sessions may retain loaded handlers; stop callers and use Hermes's ordinary new-session/unload lifecycle for immediate operational cessation. Deactivation does not remove knowledge or restore spent allowances. Native enable/disable may report a gateway reload/restart requirement; follow your separately authorized runtime policy, never restart a shared service merely to test this plugin.
+To read after deactivation, use the [standalone CLI](#standalone-operator-commands) with the original store path.
+
+```sh
+waypoint --action status --mission parser-investigation
+waypoint --action export --mission parser-investigation
+```
 
 - No tool: confirm the selected profile, enabled status and `binding.mode=adaptive`. Do not fix it with global environment variables.
 - Registration error: check the absolute dedicated store path and valid lowercase actor label. Registration does not initialize a store.
@@ -125,18 +111,14 @@ Disable each participating profile deliberately. Existing sessions may retain lo
 ## Backup, version-pinned recovery and rollback
 
 ```sh
-python3 mission.py adaptive --action backup \
+waypoint --action backup \
   --payload '{"destination":"./private-mission/knowledge-backup.sqlite3"}'
 ```
 
 Backup uses SQLite's consistent backup API for the whole store and exclusively creates a 0600 destination. It includes all missions, evidence, counters and grant/reservation histories. Protect it like the original. Failed initialization/backup may leave an incomplete new file; preserve and inspect it rather than overwriting automatically.
 
-Alpha creates **schema 2** and checks application identity plus schema version before any transaction. Earlier prototype stores (schema 0) have a **version-pinned recovery route, not an in-place upgrade**: preserve the original store and exact source commit that created it; use that source's standalone `status`, `export` and `backup` on a separately authorized recovery copy. For pre-alpha Waypoint the matching source is `20b7d5e0d98e62254fb7e80628b19725e7526b20`. Never run alpha against the frozen original evaluation store, never adopt foreign/native SQLite and never run old writers against schema 2. Moving historical data into schema 2 is not implemented; old history remains accessible through its pinned reader rather than invented grants.
+Alpha creates **schema 2** and checks application identity and schema version before any transaction. Prototype stores (schema 0) cannot migrate in place. Preserve the original and use its matching source's standalone `status`, `export` and `backup` on a separately authorized recovery copy. For pre-alpha Waypoint the matching source is `20b7d5e0d98e62254fb7e80628b19725e7526b20`. Keep each store with its matching reader; do not point Waypoint at a native Hermes database.
 
 For an alpha restore, stop all participating callers, choose a new private directory, copy a known-good schema-2 backup to `mission-knowledge.sqlite3`, then point each authorized profile at that restored path. Verify status, counters, history and origin before separately authorizing continuation. No native/profile database is overwritten.
 
-Rollback: disable the plugin in participating profiles, stop adaptive callers and use direct/managed native workflows. Retain the matching alpha source and store backups for read/export. Do not downgrade a schema-2 store into a prototype writer. Uninstallation, deleting an exact pilot directory or changing a live service remains a separate operator choice. No global prune, profile-home deletion or shared-data cleanup is part of this procedure.
-
-## Learn from five to ten ordinary missions
-
-After operator authorization, try a small mix of real investigations: an ambiguous regression, an architecture tradeoff, a failed-approach handoff and a multi-session continuation. Include simple tasks that remain direct and understood work that stays managed. In the existing mission closeout record whether retained evidence helped, whether views stayed small, avoidable repeated work, setup burden and any permission/lifecycle confusion. Do not collect transcripts or launch synthetic productivity benchmarks. Review roughly five to ten genuine missions before deciding whether to change the alpha or its opt-in recommendation. Collecting those observations is not an alpha-release prerequisite or permission for stable/default activation.
+To roll back, stop participating sessions, disable the plugin in each participating profile and return to direct or managed native workflows. Retain the matching alpha source and store backups for later reads and exports.

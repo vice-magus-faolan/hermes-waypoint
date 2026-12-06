@@ -12,7 +12,9 @@ jobs:
   standalone-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    steps:
+    env:
+      WAYPOINT_TEST_IMAGE: hermes-waypoint-tests:0.23.3
+    steps: &offline-tests
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -24,8 +26,22 @@ jobs:
           mkdir "$RUNNER_TEMP/waypoint-source"
           git -c tar.umask=0022 archive HEAD | tar -x -C "$RUNNER_TEMP/waypoint-source"
       - name: Build locked official Hermes runtime
-        run: docker build -t hermes-waypoint-tests:0.23.3 - < tests/Dockerfile
+        run: |
+          build_args=()
+          if [[ -n "${HERMES_TAG:-}${HERMES_COMMIT:-}" ]]; then
+            build_args+=(--build-arg "HERMES_TAG=${HERMES_TAG:?}" --build-arg "HERMES_COMMIT=${HERMES_COMMIT:?}")
+          fi
+          docker build "${build_args[@]}" -t "$WAYPOINT_TEST_IMAGE" - < tests/Dockerfile
       - name: Native validation and complete product suite
         env:
-          WAYPOINT_TEST_PROJECT: waypoint-ci-${{ github.run_id }}-${{ github.run_attempt }}
+          WAYPOINT_TEST_PROJECT: waypoint-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
         run: bash scripts/verify-docker.sh "$RUNNER_TEMP/waypoint-source"
+
+  standalone-tests-current:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      WAYPOINT_TEST_IMAGE: hermes-waypoint-tests:0.23.6
+      HERMES_TAG: v0.23.6
+      HERMES_COMMIT: a6d60eda2aa6d0bf59189a79647ca8e35600a141
+    steps: *offline-tests
