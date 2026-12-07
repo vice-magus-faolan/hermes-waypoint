@@ -14,9 +14,7 @@ Waypoint is an opt-in alpha. You can install the public source without a GitHub 
 
 Install Git, Python 3.14, and one of the [pinned Hermes versions](#compatibility-checks). Choose a fresh profile name, or use an existing named profile you are authorized to configure and skip the create command.
 
-**Pinned quickstart.** Use the full public commit SHA in the install command below. This pin predates the `0.1.0-alpha.2` version bump and works without a release tag.
-
-**Optional release install.** After `v0.1.0-alpha.2` is published, follow the [release notes](RELEASE-NOTES.md#install-the-tagged-release-after-publication) to resolve its commit SHA and use it in the same install step.
+**Staging install.** The public commit pinned below installs Waypoint `0.1.0-alpha.1`. The quickstart will be updated to pin `0.1.0-alpha.2` after that release is published.
 
 Before pasting the first block, type `bash` to start a separate Bash process. Run all five steps in that same child shell so the variables carry over. `set -e` and the preflight's `exit` can end the child on error without closing your everyday shell. If that happens, stop and check what completed before continuing.
 

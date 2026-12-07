@@ -117,7 +117,7 @@ waypoint --action backup \
 
 Backup uses SQLite's consistent backup API for the whole store and exclusively creates a 0600 destination. It includes all missions, evidence, counters and grant/reservation histories. Protect it like the original. Failed initialization/backup may leave an incomplete new file; preserve and inspect it rather than overwriting automatically.
 
-Alpha creates **schema 2** and checks application identity and schema version before any transaction. Prototype stores (schema 0) cannot migrate in place. Preserve the original and use standalone `status`, `export` and `backup` from the revision matching that prototype store on a separately authorized recovery copy. Keep each store with its matching reader; do not point Waypoint at a native Hermes database.
+Alpha creates **schema 2** and checks application identity and schema version before any transaction. Prototype stores (schema 0) cannot migrate in place. Preserve the original. For schema 0 only, use standalone `status`, `export` and `backup` from `20b7d5e0d98e62254fb7e80628b19725e7526b20` on a separately authorized recovery copy. Do not use the prototype reader on a live store or point Waypoint at a native Hermes database.
 
 For an alpha restore, stop all participating callers, choose a new private directory, copy a known-good schema-2 backup to `mission-knowledge.sqlite3`, then point each authorized profile at that restored path. Verify status, counters, history and origin before separately authorizing continuation. No native/profile database is overwritten.
 
