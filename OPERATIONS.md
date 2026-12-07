@@ -8,7 +8,7 @@ Follow the [first-mission quickstart](README.md#first-mission) for pinned instal
 
 Protect the directory and backups using OS access controls. Actor labels are for attribution, not authentication or access control. Only share the store with trusted participants, including any same-UID callers, and read the [trust and timing limits](README.md#limits). Treat stored or exported text as untrusted evidence and submit only sanitized summaries. Use ordinary native permissions for any effects, including access to the operator CLI.
 
-Keep separate `HERMES_HOME` directories, session and board databases, credentials and provider settings for each participant. Leave unrelated profiles unconfigured and disabled. Native registration snapshots one profile's complete binding. Later environment and config changes leave loaded handlers pointing at their captured binding.
+Keep separate `HERMES_HOME` directories, session and board databases, credentials and provider settings for each participant. Leave unrelated profiles unconfigured and disabled. Native registration snapshots one profile's complete binding. Later environment and config changes leave loaded handlers pointing at their captured binding. No hook captures output or injects mission graphs.
 
 `binding.mode` may be `direct`, `managed` or `adaptive`; missing binding defaults to direct. Direct/managed register no tool or bundled skill and touch no domain state. Setting mode does not perform or dispatch work. `ADAPTIVE_STORE` and `ADAPTIVE_PROFILE` remain explicit **standalone CLI** inputs only; CLI mode is its positional argument, independent of `ADAPTIVE_MODE`.
 

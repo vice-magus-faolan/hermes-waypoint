@@ -5,22 +5,27 @@ from pathlib import Path
 
 def _saved_binding(config_path, plugin_id):
     """Read only the selected local profile's literal saved binding for diagnosis."""
-    from agent.safe_worker_policy import worker_config_snapshot
-    from hermes_cli.config import get_config_path, read_user_config_raw
-    from hermes_cli.config_backend import ConfigBackendUnavailable, supports_file_tooling
-    from hermes_scope import current_scope
-
-    scope = current_scope()
-    if scope is not None and (not scope.is_local or get_config_path() != config_path):
-        return None
     try:
-        if worker_config_snapshot() is not None or not supports_file_tooling():
-            return None  # No bypass of frozen or non-local config.
-        # Merged config reads can fall back to old values and write backups.
-        # The native raw diagnostic reader does neither and needs no scope switch.
-        value = read_user_config_raw(config_path)
-    except (ConfigBackendUnavailable, Exception):
-        return None  # Backend and parse failures must not expose config text.
+        from hermes_cli.config_backend import ConfigBackendUnavailable
+
+        try:
+            from agent.safe_worker_policy import worker_config_snapshot
+            from hermes_cli.config import get_config_path, read_user_config_raw
+            from hermes_cli.config_backend import supports_file_tooling
+            from hermes_scope import current_scope
+
+            scope = current_scope()
+            if scope is not None and (not scope.is_local or get_config_path() != config_path):
+                return None
+            if worker_config_snapshot() is not None or not supports_file_tooling():
+                return None  # No bypass of frozen or non-local config.
+            # Merged config reads can fall back to old values and write backups.
+            # The native raw diagnostic reader does neither and needs no scope switch.
+            value = read_user_config_raw(config_path)
+        except ConfigBackendUnavailable:
+            return None  # Hermes uses a SystemExit subclass; other exits propagate.
+    except Exception:
+        return None  # Missing helpers or unreadable config must not expose details.
     for key in ("plugins", "entries", plugin_id, "settings", "binding"):
         if not isinstance(value, dict):
             return None

@@ -609,6 +609,7 @@ os._exit(0)
                 self.assertEqual(detail.get('readiness'), row['readiness'])
 
     def test_native_check_unavailable_store(self):
+        from hermes_cli.config import read_user_config_raw, unset_config_value
         from hermes_cli.plugins import save_plugin_setting
         from board_store import Store
 
@@ -637,10 +638,23 @@ os._exit(0)
         self.assertEqual(self.scoped_result(self.home, action='check', mission='shared'),
                          dict(state='store unavailable'))
         self.assertEqual(broken.read_bytes(), before)
-        for binding in ({}, dict(mode='managed'), dict(mode='adaptive', store=str(broken))):
-            save_plugin_setting('hermes-waypoint', ('binding',), binding)
-            self.assertEqual(self.scoped_result(self.home, action='check', mission='shared'),
-                             dict(state='binding unverified'))
+        config_path = self.home / 'config.yaml'
+        for binding in (
+            {},
+            dict(mode='managed', store=str(broken), actor='bound-investigator'),
+            dict(mode='adaptive', store=str(broken)),
+        ):
+            with self.subTest(binding=binding):
+                # The native writer merges dictionaries; each case needs a replacement.
+                unset_config_value('plugins.entries.hermes-waypoint.settings.binding')
+                save_plugin_setting('hermes-waypoint', ('binding',), binding)
+                entries = read_user_config_raw(config_path)['plugins']['entries']
+                self.assertEqual(entries['hermes-waypoint']['settings']['binding'], binding)
+                saved_config = config_path.read_bytes()
+                self.assertEqual(self.scoped_result(self.home, action='check', mission='shared'),
+                                 dict(state='binding unverified'))
+                self.assertEqual(config_path.read_bytes(), saved_config)
+                self.assertEqual(broken.read_bytes(), before)
 
     def test_native_installer_disabled_enable_disable_and_profile_multiplex(self):
         from hermes_cli import plugins_cmd
