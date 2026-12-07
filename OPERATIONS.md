@@ -8,9 +8,61 @@ Follow the [first-mission quickstart](README.md#first-mission) for pinned instal
 
 Protect the directory and backups using OS access controls. Actor labels are for attribution, not authentication or access control. Only share the store with trusted participants, including any same-UID callers, and read the [trust and timing limits](README.md#limits). Treat stored or exported text as untrusted evidence and submit only sanitized summaries. Use ordinary native permissions for any effects, including access to the operator CLI.
 
-For an explicitly participating second profile, install the same immutable revision with `--no-enable`, set the **same store path** with that profile's own actor label and enable there. Do not share `HERMES_HOME`, session/board databases, credentials or provider settings. Leave unrelated profiles unconfigured and disabled. Native registration snapshots one profile's complete binding; later environment/config changes do not redirect an existing tool. Use a new ordinary session after changing bindings. No hook captures output or injects mission graphs.
+Keep separate `HERMES_HOME` directories, session and board databases, credentials and provider settings for each participant. Leave unrelated profiles unconfigured and disabled. Native registration snapshots one profile's complete binding. Later environment and config changes leave loaded handlers pointing at their captured binding.
 
 `binding.mode` may be `direct`, `managed` or `adaptive`; missing binding defaults to direct. Direct/managed register no tool or bundled skill and touch no domain state. Setting mode does not perform or dispatch work. `ADAPTIVE_STORE` and `ADAPTIVE_PROFILE` remain explicit **standalone CLI** inputs only; CLI mode is its positional argument, independent of `ADAPTIVE_MODE`.
+
+## Check, join or leave a mission
+
+Ask the inviter for the exact mission ID, absolute store path, mission owner, intended profile, and an exact peer record ID if one exists. In the example below, `investigator-a` and `investigator-b` share `parser-investigation`, owned by the standalone operator `operator`. Confirm that your profile is authorized to participate and can access the store before binding. Use your own actor label.
+
+Inspect the intended profile with stock Hermes. `plugins list` shows whether Waypoint is installed and enabled. `plugins show` describes the installed plugin. The config query reads the saved binding for the selected profile. Tool exposure is a separate observation in the session you intend to use.
+
+```sh
+profile=investigator-b
+binding_key=plugins.entries.hermes-waypoint.settings.binding
+hermes -p "$profile" plugins list
+hermes -p "$profile" plugins show hermes-waypoint
+hermes -p "$profile" config get "$binding_key" --json
+```
+
+If Waypoint is absent, use the [pinned install](README.md#1-install-disabled-in-one-profile) in this profile with the same immutable revision as the other participants. If a binding is already saved, stop before replacing it. Keep an identical authorized binding, use a separate authorized profile, or explicitly arrange the switch and retain the prior binding and enablement for restoration. An unset key or `{}` is expected for an unused profile. Investigate other config errors before writing.
+
+For an unused or explicitly cleared profile, replace the synthetic path and actor below with the authorized values. Python encodes the path and actor as JSON so spaces and quotes in the path survive.
+
+```sh
+store="/srv/waypoint/parser's trial/mission-knowledge.sqlite3"
+actor=investigator-b
+binding=$(python3 -c 'import json, sys; print(json.dumps(dict(mode="adaptive", store=sys.argv[1], actor=sys.argv[2])))' "$store" "$actor")
+hermes -p "$profile" config set "$binding_key" "$binding"
+```
+
+If `plugins list` shows Waypoint is disabled, run `hermes -p "$profile" plugins enable hermes-waypoint --no-allow-tool-override`.
+
+### Verify in the serving session
+
+In the intended session, ask Hermes to call `mission_knowledge(action="check", mission="parser-investigation")` and inspect the actual tool result. The published `v0.1.0-alpha.2` quickstart pin predates `check`; use `status` there. An absent, disabled, unbound, direct or managed plugin does not expose the tool. If installation and the saved adaptive binding look correct but the tool is absent, check the platform's selection with `hermes -p "$profile" tools list --platform cli` (replace `cli` with your platform). That checks a fresh process, not the running gateway or chat.
+
+| Check state | What to do |
+| --- | --- |
+| `readable` | The check read the exact mission's metadata. `writable` reflects the mission's window, budget and pause/cancel state, not OS access or permission to act. When false, use `reason` to decide whether to keep reading or ask the owner about continuation. Use `detail` to verify and read an exact finding. |
+| `mission missing` | The checked binding matched and the store did not contain that exact mission. Verify the invitation with its owner. |
+| `store missing` | The checked binding matched, but no store exists at the configured path. Recheck the path and the invitation; do not initialize a replacement. |
+| `store unavailable` | The checked binding matched, but the store could not be read as a supported Waypoint store. Have the operator check filesystem access and store format. |
+| `binding mismatch` | The loaded binding differs from this profile's literal saved adaptive binding. Neither store was queried. If you just changed that binding, stop old callers and refresh the intended runtime. If a fresh registration still differs, ask the profile administrator to check configuration overrides. |
+| `binding unverified` | No comparable adaptive binding was available to check. Check the saved settings separately. Missing, malformed, nonadaptive, legacy, or variable-based bindings and runtimes with frozen or non-local configuration can produce this result. |
+
+Check returns no binding values or mission contents. It does not attempt SQLite recovery. If a trusted store is temporarily unavailable after an interruption, ordinary `status` can recover a pending journal. Already-loaded handlers can still use their captured settings. Actual writes apply their own mutation and reservation checks.
+
+If `check` is unavailable or unverified, try `mission_knowledge(action="status", mission="parser-investigation")` in the intended session and compare with [standalone status](#standalone-operator-commands) using the invitation's store and the same mission ID. An `unknown mission` reply alone does not mean a stale binding. A successful standalone check confirms the target in the operator-selected store, not in the serving session. If both sides know the same mission ID, also compare a known exact record ID from the invitation with `detail`.
+
+After changing a saved binding, stop old callers. Exit and relaunch local CLI sessions with `hermes -p "$profile"`. A fresh CLI result proves only that CLI session. For a gateway session, use `hermes -p "$profile" gateway status` to identify the service actually serving that profile. Ask its administrator for a profile-scoped [`reload-plugins` refresh](https://hermes-agent.nousresearch.com/docs/developer-guide/gateway-internals) before using `/new` and repeating the check in the intended session. A new conversation alone can still use an old gateway registry. If reload is unavailable, the administrator can restart the **serving** gateway using `hermes -p GATEWAY_OWNER gateway restart` and then verify a new session. That can affect all profiles served by a shared gateway. If a refresh or restart is not authorized, use an authorized fresh local CLI instead. Do not toggle enablement or reinstall to fix a binding-only change.
+
+### Continue or leave
+
+Read the peer's exact finding before contributing. If the mission is paused, the owner can [authorize continuation on the same mission](#suspend-and-explicitly-resume-the-same-mission). Pause is a separate owner action that fences writes, including from stale handlers, while keeping reads available. Repeat check and read the relevant evidence after the owner's decision, then append a deliberate finding if mutation allowance remains. Joining and rejoining grant no new window or budget.
+
+To leave, stop participating sessions first and use the [native disable command](README.md#5-stop-or-read-later) in that profile. Clear a binding created solely for this participation with `hermes -p "$profile" config unset "$binding_key"`. If you arranged a temporary switch, restore the captured binding and enablement instead. Verify the resulting saved state, apply the authorized serving-runtime refresh if needed, and check a fresh session: it should no longer be serving the mission you left. Binding cleanup does not delete records or reset allowances. Authorized standalone reads remain available.
 
 ## Standalone operator commands
 
@@ -91,7 +143,7 @@ Reserve enough steps for both reserve and finish. A final-step reservation canno
 
 `page` returns at most 20 records (default 10), an optional kind filter, total/returned/omitted counts and `next_offset`. Omitted includes all matching records outside that page, including earlier pages. Text previews are 160 characters with `text_omitted_chars`. For one complete record, use `detail` with `record_id`. If peers have shared several exact IDs, use `detail` with `record_ids` instead: supply one to four distinct IDs from the same mission. The response contains `records` in the order requested. If any ID is invalid or not in the mission, the entire request fails. Export includes all history for one bounded mission, not every mission. Operators must bound retained mission count; no automatic eviction is provided.
 
-Use the [disable command](README.md#5-stop-or-read-later) for each participating profile. Existing sessions may retain loaded handlers, so stop callers and use Hermes's ordinary session unload lifecycle for immediate cessation. Deactivation does not remove knowledge or restore spent allowances. If Hermes reports a gateway reload or restart requirement, follow your separately authorized runtime policy.
+See [Continue or leave](#continue-or-leave) to deactivate a profile without deleting the store.
 
 To read after deactivation, use the [standalone CLI](#standalone-operator-commands) with the original store path.
 
@@ -100,7 +152,7 @@ waypoint --action status --mission parser-investigation
 waypoint --action export --mission parser-investigation
 ```
 
-- No tool: confirm the selected profile, enabled status and `binding.mode=adaptive`. Do not fix it with global environment variables.
+- Missing tool or unknown mission: see [Verify in the serving session](#verify-in-the-serving-session). Global environment variables do not set plugin bindings.
 - Registration error: check the absolute dedicated store path and valid lowercase actor label. Registration does not initialize a store.
 - `mission paused`, `time budget exhausted` or `step budget exhausted`: retain findings, read status and seek a legitimate owner decision. Do not create a replacement mission to evade a cap.
 - `stale or foreign reservation`: reread current state; recover only an eligible intent using a fresh token.

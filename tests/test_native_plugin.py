@@ -9,6 +9,7 @@ import threading
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -115,6 +116,9 @@ class NativePluginTests(unittest.TestCase):
         return reply['result']
 
     def test_native_direct_and_managed_have_no_tool_or_domain_state(self):
+        self.manager.discover_and_load()
+        self.assertIsNone(self.registry.get_entry('mission_knowledge'))
+        self.manager.unload()
         for mode in ('direct', 'managed'):
             with self.subTest(mode=mode):
                 plugin = self.discover(mode)
@@ -147,6 +151,21 @@ class NativePluginTests(unittest.TestCase):
         self.assertNotIn('actor', schema['parameters']['properties'])
         self.assertNotIn('store_path', schema['parameters']['properties'])
         self.assertFalse(schema['parameters']['additionalProperties'])
+        actions = schema['parameters']['properties']['action']['enum']
+        self.assertIn('check', actions)
+        handler = self.registry.get_entry('mission_knowledge').handler
+        for request in (
+            dict(action='check', mission='native-regression', actor='operator'),
+            dict(action='check', mission='native-regression', store_path=str(self.path)),
+            dict(action='check', mission='native-regression', scope=str(self.home)),
+            dict(action='check', mission='Private invalid ID'),
+            dict(action='check'),
+        ):
+            self.assertEqual(json.loads(handler(request)), dict(ok=False, error='invalid mission check request'))
+        for action in ('initialize', 'create', 'pause', 'resume', 'cancel', 'backup'):
+            self.assertNotIn(action, actions)
+            self.assertEqual(json.loads(handler(dict(action=action, mission='native-regression'))),
+                             dict(ok=False, error='unsupported action'))
 
         # Registration captures operator bindings once; later environment changes
         # must not redirect this tool's writes or impersonate the mission owner.
@@ -256,8 +275,11 @@ os._exit(0)
         self.assertEqual(header[:8], bytes.fromhex('d9d505f920a163d7'))
         self.assertGreater(int.from_bytes(header[8:], 'big'), 0)
 
+        uncommitted = self.path.read_bytes(), journal.read_bytes()
+        self.assertEqual(public('check'), dict(state='store unavailable'))
+        self.assertEqual((self.path.read_bytes(), journal.read_bytes()), uncommitted)
         self.assertEqual(public('status'), status)
-        self.assertFalse(journal.exists(), 'the first read must recover the DELETE-mode journal')
+        self.assertFalse(journal.exists(), 'the first ordinary read must recover the DELETE-mode journal')
         self.assertEqual(public('page'), page)
         self.assertEqual(public('detail', record_id=committed)['text'], committed_text)
         appended = public('append', kind='fact', text='Observation after recovery', refs=[committed])
@@ -565,6 +587,8 @@ os._exit(0)
                     store.cancel(mission, actor='operator', reason='Investigation ended')
 
                 before = self.path.read_bytes()
+                self.assertEqual(self.scoped_result(peer, action='check', mission=mission),
+                                 dict(state='readable', writable=False, reason=reason))
                 status = self.scoped_result(peer, action='status', mission=mission)
                 self.assertEqual((status['steps_used'], status['records'], status['reservations']), (2, 1, 1))
                 self.assertEqual(status['time_expired'], mission == 'deadline')
@@ -584,10 +608,47 @@ os._exit(0)
                     evidence_links=dict(links=[], total=0, omitted=0)))
                 self.assertEqual(detail.get('readiness'), row['readiness'])
 
+    def test_native_check_unavailable_store(self):
+        from hermes_cli.plugins import save_plugin_setting
+        from board_store import Store
+
+        self.discover('adaptive')
+        self.assertEqual(self.scoped_result(self.home, action='check', mission='shared'),
+                         dict(state='store missing'))
+        self.assertFalse(self.path.exists())
+        with sqlite3.connect(self.path) as db:
+            db.execute("CREATE TABLE private_fixture (secret TEXT)")
+        db.close()
+        before = self.path.read_bytes()
+        self.assertEqual(self.scoped_result(self.home, action='check', mission='shared'),
+                         dict(state='store unavailable'))
+        self.assertEqual(self.path.read_bytes(), before)
+        broken = self.root / 'broken' / self.path.name
+        broken.parent.mkdir()
+        Store.initialize(broken)
+        with sqlite3.connect(broken) as db:
+            db.execute("DROP TABLE missions")
+        db.close()
+        save_plugin_setting('hermes-waypoint', ('binding',), dict(
+            mode='adaptive', store=str(broken), actor='bound-investigator'))
+        self.manager.unload()
+        self.manager.discover_and_load()
+        before = broken.read_bytes()
+        self.assertEqual(self.scoped_result(self.home, action='check', mission='shared'),
+                         dict(state='store unavailable'))
+        self.assertEqual(broken.read_bytes(), before)
+        for binding in ({}, dict(mode='managed'), dict(mode='adaptive', store=str(broken))):
+            save_plugin_setting('hermes-waypoint', ('binding',), binding)
+            self.assertEqual(self.scoped_result(self.home, action='check', mission='shared'),
+                             dict(state='binding unverified'))
+
     def test_native_installer_disabled_enable_disable_and_profile_multiplex(self):
         from hermes_cli import plugins_cmd
+        from hermes_cli.config import read_user_config_raw, unset_config_value
         from hermes_cli.plugins import PluginManager, save_plugin_setting
-        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+        from hermes_constants import (
+            get_hermes_home, reset_hermes_home_override, set_hermes_home_override,
+        )
         from hermes_cli.version_info import get_version_info
         from board_store import Store
 
@@ -669,13 +730,93 @@ os._exit(0)
         self.assertTrue(all(reply['ok'] for reply in replies), replies)
         self.assertEqual({row['author'] for row in store.page('shared')['records']}, {h.name for h in homes})
         self.assertEqual(store.status('shared')['steps_used'], 2)
+        owner, peer = homes
+        alternate_path = self.root / 'alternate' / self.path.name
+        alternate_path.parent.mkdir()
+        alternate = Store.initialize(alternate_path)
+        alternate.create('alternate-mission', actor='operator', origin='Fixture invitation',
+                         goal='Private alternate goal', acceptance='Read in the intended scope')
+        foreign_id = alternate.append('alternate-mission', actor='operator', kind='evidence',
+                                      text='Private alternate evidence')
+        peer_manager = managers[1]
+
+        def save_peer_binding(path):
+            token = set_hermes_home_override(peer)
+            try:
+                save_plugin_setting('hermes-waypoint', ('binding',), dict(
+                    mode='adaptive', store=str(path), actor=peer.name))
+            finally:
+                reset_hermes_home_override(token)
+
+        def reload_peer():
+            token = set_hermes_home_override(peer)
+            try:
+                peer_manager.discover_and_load(force=True)
+            finally:
+                reset_hermes_home_override(token)
+
+        store_bytes = self.path.read_bytes()
+        alternate_bytes = alternate_path.read_bytes()
+        self.assertEqual(self.scoped_result(peer, action='check', mission='shared'),
+                         dict(state='readable', writable=True))
+        save_peer_binding(alternate_path)
+        self.assertEqual(self.scoped_call(peer, action='status', mission='alternate-mission'),
+                         dict(ok=False, error='unknown mission'))
+        # A normal effective-config load would move this legacy backup when
+        # reading the just-changed config. An explicit check must not do that.
+        backup = peer / 'config.yaml.bak.123'
+        backup.write_bytes(b'synthetic legacy backup')
+        config_path = peer / 'config.yaml'
+        saved_config = config_path.read_bytes()
+        for mission in ('shared', 'alternate-mission'):
+            # The positive old-store witness and the real new-store target
+            # must both be hidden by the binding mismatch.
+            result = self.scoped_result(peer, action='check', mission=mission)
+            self.assertEqual(result, dict(state='binding mismatch'))
+            for hidden in (str(self.path), str(alternate_path), peer.name, foreign_id,
+                           'Private alternate evidence', 'Private alternate goal', mission):
+                self.assertNotIn(hidden, json.dumps(result))
+        self.assertEqual(backup.read_bytes(), b'synthetic legacy backup')
+        self.assertEqual(config_path.read_bytes(), saved_config)
+        config_path.write_text('plugins: [invalid', encoding='utf-8')
+        self.assertEqual(self.scoped_result(peer, action='check', mission='shared'),
+                         dict(state='binding unverified'))
+        config_path.write_bytes(saved_config)
+        self.assertEqual(get_hermes_home(), self.home)
+        self.assertEqual(self.scoped_result(owner, action='check', mission='shared'),
+                         dict(state='readable', writable=True))
+        reload_peer()
+        self.assertEqual(self.scoped_result(peer, action='check', mission='shared'),
+                         dict(state='mission missing'))
+        self.assertEqual(self.scoped_result(peer, action='check', mission='alternate-mission'),
+                         dict(state='readable', writable=True))
+        self.assertEqual(self.path.read_bytes(), store_bytes)
+        self.assertEqual(alternate_path.read_bytes(), alternate_bytes)
+
+        save_peer_binding(self.path)
+        reload_peer()
+        peer_finding = dict(action='detail', mission='shared', record_id=replies[0]['result'])
+        finding = self.scoped_result(peer, **peer_finding)
+        self.assertEqual((finding['author'], finding['text'], finding['polarity']),
+                         (owner.name, f'{owner.name} excluded a cause', 'negative'))
         store.pause('shared', actor='operator', reason='New owner decision required')
+        self.assertEqual(self.scoped_result(peer, action='check', mission='shared'),
+                         dict(state='readable', writable=False, reason='mission paused'))
+        self.assertEqual(self.scoped_result(peer, **peer_finding), finding)
         for home in homes:
             reply = json.loads(self.registry.dispatch('mission_knowledge', dict(
                 action='append', mission='shared', kind='assumption', text='Not yet'), scope=str(home)))
             self.assertFalse(reply['ok'], reply)
         store.resume('shared', actor='operator', reason='Approved remaining window', seconds=60)
+        reload_peer()
+        self.assertEqual(self.scoped_result(peer, **peer_finding), finding)
+        self.assertEqual(self.scoped_result(peer, action='check', mission='shared'),
+                         dict(state='readable', writable=True))
+        self.scoped_result(peer, action='append', mission='shared', kind='assumption',
+                           text='Continue with remaining allowance')
+        self.assertEqual(store.status('shared')['steps_used'], 3)
         before = store.export_markdown('shared')
+        before_bytes = self.path.read_bytes()
         for home, manager in zip(homes, managers):
             token = set_hermes_home_override(home)
             try:
@@ -684,13 +825,22 @@ os._exit(0)
                 reply = json.loads(self.registry.dispatch('mission_knowledge', dict(
                     action='page', mission='shared'), scope=str(home)))
                 self.assertTrue(reply['ok'], reply)
-                self.assertEqual(reply['result']['total'], 2)
+                self.assertEqual(reply['result']['total'], 3)
                 plugins_cmd.cmd_disable('hermes-waypoint')
-                manager.unload()
-                manager.discover_and_load()
+                unset_config_value('plugins.entries.hermes-waypoint.settings.binding')
+                entries = read_user_config_raw()['plugins'].get('entries', {})
+                entry = entries.get('hermes-waypoint', {})
+                self.assertNotIn('binding', entry.get('settings', {}))
+                manager.discover_and_load(force=True)
+                candidate = next(p for p in manager.list_plugins() if p['key'] == 'hermes-waypoint')
+                self.assertFalse(candidate['enabled'], candidate)
                 self.assertIsNone(self.registry.get_entry('mission_knowledge', scope=str(home)))
+                for request in (peer_finding, dict(action='check', mission='shared'),
+                                dict(action='append', mission='shared', kind='evidence', text='After leave')):
+                    self.assertIn('Unknown tool:', self.scoped_call(home, **request)['error'])
                 self.assertIsNone(manager.find_plugin_skill('hermes-waypoint:adaptive-exploration'))
                 self.assertFalse(any(p.name in {'kanban.db', 'state.db'} for p in home.rglob('*')))
             finally:
                 reset_hermes_home_override(token)
         self.assertEqual(store.export_markdown('shared'), before)
+        self.assertEqual(self.path.read_bytes(), before_bytes)

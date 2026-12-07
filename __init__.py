@@ -3,6 +3,50 @@ import json
 from pathlib import Path
 
 
+def _saved_binding(config_path, plugin_id):
+    """Read only the selected local profile's literal saved binding for diagnosis."""
+    from agent.safe_worker_policy import worker_config_snapshot
+    from hermes_cli.config import get_config_path, read_user_config_raw
+    from hermes_cli.config_backend import ConfigBackendUnavailable, supports_file_tooling
+    from hermes_scope import current_scope
+
+    scope = current_scope()
+    if scope is not None and (not scope.is_local or get_config_path() != config_path):
+        return None
+    try:
+        if worker_config_snapshot() is not None or not supports_file_tooling():
+            return None  # No bypass of frozen or non-local config.
+        # Merged config reads can fall back to old values and write backups.
+        # The native raw diagnostic reader does neither and needs no scope switch.
+        value = read_user_config_raw(config_path)
+    except (ConfigBackendUnavailable, Exception):
+        return None  # Backend and parse failures must not expose config text.
+    for key in ("plugins", "entries", plugin_id, "settings", "binding"):
+        if not isinstance(value, dict):
+            return None
+        value = value.get(key)
+    return value
+
+
+def _literal_adaptive_binding(value):
+    from .board_store import valid_name
+
+    if not isinstance(value, dict) or value.keys() != {"mode", "store", "actor"}:
+        return False
+    path = value["store"]
+    if value["mode"] != "adaptive" or not isinstance(path, str):
+        return False
+    # Do not resolve or probe a newly saved path, even when deciding whether
+    # its shape is comparable. Expanded or legacy bindings are not attested.
+    if "${" in path or "\x00" in path or not Path(path).is_absolute():
+        return False
+    try:
+        valid_name(value["actor"])
+    except ValueError:
+        return False
+    return True
+
+
 def register(ctx):
     # One profile-scoped snapshot, never ambient process environment or model
     # arguments. Direct/managed register nothing and do not touch domain state.
@@ -17,16 +61,41 @@ def register(ctx):
     path = binding.get("store")
     if not isinstance(path, str) or not Path(path).is_absolute():
         raise ValueError("Waypoint binding.store must be an absolute dedicated store path")
-    from .board_store import MAX_DETAIL_IDS
+    from hermes_cli.config import get_config_path
+
+    from .board_store import MAX_DETAIL_IDS, Refused, valid_name
     from .mission import ACTIONS, Application
 
-    app = Application(mode="adaptive", store_path=binding.get("store"),
-                      actor=binding.get("actor"))
+    config_path, plugin_id = get_config_path(), ctx.plugin_id
+    captured = dict(mode="adaptive", store=path, actor=binding.get("actor"))
+    app = Application(mode="adaptive", store_path=path, actor=captured["actor"])
     app.store()  # validate binding only; no connection/initialization
+
+    def check(params):
+        if set(params) != {"action", "mission"}:
+            raise Refused("invalid mission check request")
+        try:
+            mission = valid_name(params["mission"])
+        except Refused:
+            raise Refused("invalid mission check request") from None
+
+        saved = _saved_binding(config_path, plugin_id)
+        if not _literal_adaptive_binding(saved):
+            return {"state": "binding unverified"}
+        if saved != captured:
+            return {"state": "binding mismatch"}
+        try:
+            store = app.store()
+        except (ValueError, OSError, RuntimeError):
+            return {"state": "store unavailable"}
+        return store.check(mission)
+
     schema = {
         "name": "mission_knowledge",
         "description": (
             "Record sanitized mission knowledge and read relevant records before contributing. "
+            "Use check with an exact mission ID to compare this registration with the saved binding "
+            "and see mission readability and mutation readiness without returning mission contents. "
             "Evidence is recorded, not verified, and grants no task or workspace authority. "
             'Append example: {"action":"append","mission":"parser-investigation","kind":"evidence",'
             '"text":"The parse failed without cache. Log: https://example.invalid/parser-log"} '
@@ -42,7 +111,7 @@ def register(ctx):
         "parameters": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": list(ACTIONS)},
+                "action": {"type": "string", "enum": [*ACTIONS, "check"]},
                 "mission": {"type": "string"},
                 "kind": {"type": "string", "description": "Record kind for append or optional filter for page."},
                 "text": {"type": "string", "maxLength": 2000,
@@ -66,7 +135,8 @@ def register(ctx):
 
     def handle(params, **kwargs):
         try:
-            result = app.handle(params)
+            result = (check(params) if isinstance(params, dict) and params.get("action") == "check"
+                      else app.handle(params))
             return json.dumps({"ok": True, "result": result}, ensure_ascii=False)
         except (ValueError, TypeError) as error:
             return json.dumps({"ok": False, "error": str(error)})
