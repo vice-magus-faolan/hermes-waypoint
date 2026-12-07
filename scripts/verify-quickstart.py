@@ -12,6 +12,8 @@ import tempfile
 
 
 README = Path("/source/README.md")
+PUBLIC_URL = "https://github.com/vice-magus-faolan/hermes-waypoint.git"
+QUICKSTART_TAG = "v0.1.0-alpha.2"
 
 
 def first_mission():
@@ -19,7 +21,7 @@ def first_mission():
     return readme.split("\n## First mission\n", 1)[1].split("\n## Compatibility checks\n", 1)[0]
 
 
-def check_registration(stage, config_path, profile, store, actor, fixture_ref):
+def check_registration(stage, config_path, profile, store, actor, expected_sha):
     from hermes_cli.plugins import PluginManager
     from hermes_constants import get_hermes_home
     from tools.registry import registry
@@ -37,12 +39,12 @@ def check_registration(stage, config_path, profile, store, actor, fixture_ref):
             actual = subprocess.check_output(
                 ["git", "-C", str(installed), "rev-parse", "HEAD"], text=True
             ).strip()
-            assert actual == fixture_ref, (actual, fixture_ref)
+            assert actual == expected_sha, (actual, expected_sha)
             plugin = next((p for p in manager.list_plugins() if p["key"] == "hermes-waypoint"), None)
             assert plugin is not None, "installed Waypoint missing from native plugin list"
             assert plugin["enabled"] is False, "install --no-enable left Waypoint enabled"
             assert entry is None, "install --no-enable registered mission_knowledge"
-            print(f"Installed fixture {actual} in {home}; Waypoint disabled, mission_knowledge absent.", flush=True)
+            print(f"Installed Git HEAD {actual} in {home}; Waypoint disabled, mission_knowledge absent.", flush=True)
         elif stage == "disabled":
             assert entry is None, "plugins disable left mission_knowledge registered"
             print("Disabled Waypoint; mission_knowledge absent.", flush=True)
@@ -84,44 +86,37 @@ def check_records(home, actor, registry):
     print(f"Exact detail returned the matching record {record_id}.", flush=True)
 
 
-def walkthrough(archive):
+def walkthrough(bundle, expected_sha):
+    assert re.fullmatch(r"[0-9a-f]{40}", expected_sha), expected_sha
     profile, preflight, install, setup, enable, disable = re.findall(
         r"^```sh\n(.*?)^```$", first_mission(), re.M | re.S
     )
-    acquisition = re.search(r"plugins install (https://\S+) \\\n  --ref ([0-9a-f]{40})\b", install)
-    assert acquisition is not None, "README is missing the private acquisition URL or preview pin"
-    private_url, preview_ref = acquisition.groups()
-    with archive.open("rb") as stream:
-        archived_ref = subprocess.check_output(
-            ["git", "get-tar-commit-id"], stdin=stream, text=True
-        ).strip()
-    assert archived_ref == preview_ref, (archived_ref, preview_ref)
+    assert install.count(PUBLIC_URL) == 1 and f"waypoint_url={PUBLIC_URL}" in install.splitlines(), (
+        "Expected the literal public Git URL in the README install assignment"
+    )
 
     with tempfile.TemporaryDirectory(prefix="quickstart-", dir="/scratch") as scratch:
         root = Path(scratch)
-        fixture = root / "hermes-waypoint"
-        fixture.mkdir()
-        subprocess.run(["tar", "-xf", archive, "-C", fixture], check=True)
-        git = ["git", "-C", str(fixture)]
-        subprocess.run([*git, "init", "-q"], check=True)
-        subprocess.run([*git, "add", "--force", "--all"], check=True)
+        fixture = root / "hermes-waypoint.git"
         subprocess.run(
-            [*git, "-c", "user.name=Waypoint CI", "-c", "user.email=fixture@example.invalid",
-             "commit", "-qm", "Archived quickstart preview"],
+            ["git", "clone", "--bare", "--branch", QUICKSTART_TAG, bundle, fixture],
             check=True,
         )
-        fixture_ref = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
-        print(f"Reviewed preview source {preview_ref}; local fixture ref {fixture_ref}.", flush=True)
 
-        install = install.replace(private_url, fixture.as_uri(), 1).replace(preview_ref, fixture_ref, 1)
+        # Hermes isolates Git config. Substitute only the transport for offline CI;
+        # the README still resolves the tag and passes its SHA to the native installer.
+        install = install.replace(PUBLIC_URL, fixture.as_uri(), 1)
         workdir = root / "first mission's workspace"
         workdir.mkdir()
         script = "\n".join((
             "hermes() { python -m hermes_cli.main \"$@\"; }",
             'check_registration() { HERMES_HOME="${config_path%/*}" python '
             + shlex.quote(str(Path(__file__).resolve()))
-            + f' "$1" "$config_path" "$profile" "${{store-}}" "$actor" {fixture_ref}; }}',
-            profile, preflight, install, "check_registration installed", setup,
+            + f' "$1" "$config_path" "$profile" "${{store-}}" "$actor" {expected_sha}; }}',
+            profile, preflight, install,
+            f'test "$waypoint_sha" = {expected_sha}',
+            'printf "Offline quickstart resolved %s from fixture %s\\n" "$waypoint_sha" "$waypoint_url"',
+            "check_registration installed", setup,
             enable, "check_registration enabled",
             disable, "check_registration disabled",
         ))
@@ -137,7 +132,7 @@ def walkthrough(archive):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 2:
-        walkthrough(Path(sys.argv[1]))
+    if len(sys.argv) == 3:
+        walkthrough(Path(sys.argv[1]), sys.argv[2])
     else:
         check_registration(*sys.argv[1:])

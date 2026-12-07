@@ -2,17 +2,23 @@
 # SOURCE must be an owned, selected Git snapshot, not a personal checkout/home.
 set -euo pipefail
 source_root=$(cd "${1:?selected source directory required}" && pwd)
-preview_mount=()
+bundle_mount=()
 if (( $# >= 2 )); then
-    preview=${2:?preview archive path required}
-    preview_dir=$(cd "$(dirname -- "$preview")" && pwd)
-    preview="$preview_dir/$(basename -- "$preview")"
-    if [[ ! -f "$preview" || ! -r "$preview" || ! -s "$preview" ]]; then
-        printf 'Missing or unreadable quickstart preview archive: %s\n' "$preview" >&2
+    bundle=${2:?quickstart bundle path required}
+    expected_sha=${3:?expected quickstart checkout SHA required}
+    if [[ ! $expected_sha =~ ^[0-9a-f]{40}$ ]]; then
+        printf 'Expected a full lowercase quickstart checkout SHA.\n' >&2
         exit 1
     fi
-    preview_mount=(--mount "type=bind,src=$preview,dst=/waypoint-preview.tar,readonly"
-                   --env WAYPOINT_QUICKSTART_ARCHIVE=/waypoint-preview.tar)
+    bundle_dir=$(cd "$(dirname -- "$bundle")" && pwd)
+    bundle="$bundle_dir/$(basename -- "$bundle")"
+    if [[ ! -f "$bundle" || ! -r "$bundle" || ! -s "$bundle" ]]; then
+        printf 'Missing or unreadable quickstart bundle: %s\n' "$bundle" >&2
+        exit 1
+    fi
+    bundle_mount=(--mount "type=bind,src=$bundle,dst=/waypoint-quickstart.bundle,readonly"
+                  --env WAYPOINT_QUICKSTART_BUNDLE=/waypoint-quickstart.bundle
+                  --env "WAYPOINT_QUICKSTART_EXPECTED_SHA=$expected_sha")
 fi
 image=${WAYPOINT_TEST_IMAGE:-hermes-waypoint-tests:0.23.3}
 project=${WAYPOINT_TEST_PROJECT:?unique run-owned project label required}
@@ -49,7 +55,7 @@ trap 'exit 143' TERM
 docker run --rm --name "$name" --network none --label "$label" \
     --tmpfs /scratch:rw,mode=1777 \
     --mount "type=bind,src=$source_root,dst=/source,readonly" \
-    "${preview_mount[@]}" \
+    "${bundle_mount[@]}" \
     --workdir /source \
     --env PATH=/opt/runtime/bin:/opt/lint/bin:/usr/local/bin:/usr/bin:/bin \
     --env PYTHONPATH=/opt/hermes --env PYTHONDONTWRITEBYTECODE=1 \

@@ -28,10 +28,14 @@ jobs:
           umask 022
           mkdir "$RUNNER_TEMP/waypoint-source"
           git -c tar.umask=0022 archive HEAD | tar -x -C "$RUNNER_TEMP/waypoint-source"
-      - name: Archive the reviewed quickstart preview
+      - name: Bundle the checkout under a simulated quickstart tag
         run: |
-          git archive --format=tar 51ad3d10da04fd4a7d5447661b64394b1048e033 \
-            > "$RUNNER_TEMP/waypoint-preview.tar"
+          umask 022
+          quickstart_repo="$RUNNER_TEMP/waypoint-quickstart.git"
+          quickstart_ref=refs/tags/v0.1.0-alpha.2
+          git init --bare "$quickstart_repo"
+          git -C "$quickstart_repo" fetch --no-tags "$GITHUB_WORKSPACE" "HEAD:$quickstart_ref"
+          git -C "$quickstart_repo" bundle create "$RUNNER_TEMP/waypoint-quickstart.bundle" "$quickstart_ref"
       - name: Build locked official Hermes runtime
         run: |
           build_args=()
@@ -42,7 +46,9 @@ jobs:
       - name: Native validation, complete product suite and README first mission
         env:
           WAYPOINT_TEST_PROJECT: waypoint-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
-        run: bash scripts/verify-docker.sh "$RUNNER_TEMP/waypoint-source" "$RUNNER_TEMP/waypoint-preview.tar"
+        run: |
+          checkout_sha=$(git rev-parse HEAD)
+          bash scripts/verify-docker.sh "$RUNNER_TEMP/waypoint-source" "$RUNNER_TEMP/waypoint-quickstart.bundle" "$checkout_sha"
 
   standalone-tests-current:
     runs-on: ubuntu-latest
