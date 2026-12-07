@@ -5,6 +5,11 @@ source_root=$(cd "${1:?selected source directory required}" && pwd)
 bundle_mount=()
 if (( $# >= 2 )); then
     bundle=${2:?quickstart bundle path required}
+    expected_sha=${3:?expected quickstart checkout SHA required}
+    if [[ ! $expected_sha =~ ^[0-9a-f]{40}$ ]]; then
+        printf 'Expected a full lowercase quickstart checkout SHA.\n' >&2
+        exit 1
+    fi
     bundle_dir=$(cd "$(dirname -- "$bundle")" && pwd)
     bundle="$bundle_dir/$(basename -- "$bundle")"
     if [[ ! -f "$bundle" || ! -r "$bundle" || ! -s "$bundle" ]]; then
@@ -12,7 +17,8 @@ if (( $# >= 2 )); then
         exit 1
     fi
     bundle_mount=(--mount "type=bind,src=$bundle,dst=/waypoint-quickstart.bundle,readonly"
-                  --env WAYPOINT_QUICKSTART_BUNDLE=/waypoint-quickstart.bundle)
+                  --env WAYPOINT_QUICKSTART_BUNDLE=/waypoint-quickstart.bundle
+                  --env "WAYPOINT_QUICKSTART_EXPECTED_SHA=$expected_sha")
 fi
 image=${WAYPOINT_TEST_IMAGE:-hermes-waypoint-tests:0.23.3}
 project=${WAYPOINT_TEST_PROJECT:?unique run-owned project label required}

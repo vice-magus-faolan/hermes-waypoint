@@ -14,9 +14,9 @@ Waypoint is an opt-in alpha. You can install the public source without a GitHub 
 
 Install Git, Python 3.14, and one of the [pinned Hermes versions](#compatibility-checks). Choose a fresh profile name, or use an existing named profile you are authorized to configure and skip the create command.
 
-**Staging install.** The public commit pinned below installs Waypoint `0.1.0-alpha.1`. The quickstart will be updated to pin `0.1.0-alpha.2` after that release is published.
+The install block resolves the published `v0.1.0-alpha.2` tag to the full commit SHA Hermes requires. It stops if the tag is unavailable. The publisher must create a lightweight tag directly at the verified merge commit.
 
-Before pasting the first block, type `bash` to start a separate Bash process. Run all five steps in that same child shell so the variables carry over. `set -e` and the preflight's `exit` can end the child on error without closing your everyday shell. If that happens, stop and check what completed before continuing.
+Before pasting the first block, type `bash` to start a separate Bash process. Run all five steps in that same child shell so the variables carry over. An error can end the child without closing your everyday shell. If that happens, stop and check what completed before continuing.
 
 ```sh
 set -e
@@ -45,8 +45,20 @@ fi
 Continue only if Waypoint is absent and its binding is unset or empty. “Config key not set” is expected for an unused binding. If there is already an installation or binding, use [operations](OPERATIONS.md) to decide whether to keep it.
 
 ```sh
-hermes -p "$profile" plugins install https://github.com/vice-magus-faolan/hermes-waypoint.git \
-  --ref 6d5cef95650d0a5cff66a722b3e3b684fb5f5127 --yes-deps --no-enable
+waypoint_url=https://github.com/vice-magus-faolan/hermes-waypoint.git
+waypoint_tag=refs/tags/v0.1.0-alpha.2
+# Preserve trailing newlines so the whole lookup response can be checked.
+if ! waypoint_row=$(git ls-remote --exit-code "$waypoint_url" "$waypoint_tag" "${waypoint_tag}^{}" && printf '.'); then
+  printf 'Could not resolve the published Waypoint alpha.2 tag.\n' >&2
+  exit 1
+fi
+waypoint_sha=${waypoint_row%%$'\t'*}
+if [[ ! $waypoint_sha =~ ^[0-9a-f]{40}$ || $waypoint_row != "$waypoint_sha"$'\t'"$waypoint_tag"$'\n.' ]]; then
+  printf 'Expected exactly one lightweight Waypoint alpha.2 tag row.\n' >&2
+  exit 1
+fi
+hermes -p "$profile" plugins install "$waypoint_url" \
+  --ref "$waypoint_sha" --yes-deps --no-enable
 hermes -p "$profile" plugins list
 config_path=$(hermes -p "$profile" config path)
 ```
@@ -127,7 +139,7 @@ The compatibility suite uses Python 3.14 and unmodified Hermes at two fixed revi
 
 The [workflow](.github/workflows/tests.yml) tests GitHub's proposed merge result for a pull request and the pushed commit for a push to `main`. Both jobs use their pinned upstream `uv.lock` and run native validation, Doctor and the full product suite offline with a read-only committed source snapshot and disposable non-root state. The native suite exercises install, enable, disable and scoped dispatch with local Git fixtures and temporary profile homes.
 
-Each job fetches the pinned commit from GitHub without credentials and bundles it for the offline walkthrough. In the container, the walkthrough runs the First mission shell blocks with only the Git URL replaced by the local fixture. The native installer still receives the README's full SHA, and the verifier checks the installed commit against it. It then checks tool registration in a fresh profile after install, enable and disable, and dispatches the documented append, page and detail calls through the native registry. The walkthrough does not exercise a live gateway or model responses.
+Each job bundles a simulated lightweight `v0.1.0-alpha.2` tag pointing to the tested checkout in a separate local repository. In the container, the walkthrough runs the First mission shell blocks with only the Git URL replaced by the local fixture. The verifier checks both the SHA resolved by the shell and the installed Git HEAD against the independently supplied checkout SHA. It then checks tool registration in a fresh profile after install, enable and disable, and dispatches the documented append, page and detail calls through the native registry. Public HTTPS acceptance requires the published tag and a separate run of the unmodified install block. The walkthrough does not exercise a live gateway or model responses.
 
 On a Docker-capable contributor host, prepare a fresh owned directory for the committed snapshot and build both images.
 
