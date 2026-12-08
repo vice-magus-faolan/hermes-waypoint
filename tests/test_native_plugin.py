@@ -735,6 +735,9 @@ os._exit(0)
         evidence, token = invite('Exact owner finding')
         second_id, other_token = invite('Second owner finding')
         self.assertNotEqual(evidence, other_id)
+        sibling_mission = store.create('sibling-mission', actor=owner, origin='Fixture origin',
+                                       goal='Keep sibling evidence separate', acceptance='Fixture acceptance')
+        sibling_id = store.append(sibling_mission, actor=owner, kind='evidence', text='Sibling mission finding')
         join = ('--store', str(self.path), '--actor', peer)
         stores_before = self.path.read_bytes(), alternate.read_bytes()
 
@@ -779,6 +782,9 @@ os._exit(0)
         found = dispatch(action='detail', mission='shared', record_id=evidence)['result']
         self.assertEqual((found['id'], found['author'], found['text']),
                          (evidence, owner, 'Exact owner finding'))
+        sibling_detail = dispatch(action='detail', mission=sibling_mission, record_id=sibling_id)
+        self.assertEqual(sibling_detail, dict(ok=False, error='guided mission mismatch'))
+        self.assertEqual(self.path.read_bytes(), stores_before[0])
 
         # A same-slug database can take over the original filename after join.
         # The anchor must be checked inside the registered operation, even for a write.
