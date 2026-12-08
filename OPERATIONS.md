@@ -42,6 +42,8 @@ hermes -p investigator-b waypoint leave "$token"
 
 The guided commands operate on a local POSIX file-backed profile and start no model turns or gateway refreshes. For manually bound serving sessions, follow the runtime-specific verification below.
 
+<a name="check-join-or-leave-a-mission"></a>
+
 ## Manually bind, check or leave a mission
 
 Ask the inviter for the exact mission ID, absolute store path, mission owner, intended profile, and an exact peer record ID if one exists. In the example below, `investigator-a` and `investigator-b` share `parser-investigation`, owned by the standalone operator `operator`. Confirm that your profile is authorized to participate and can access the store before binding. Use your own actor label.
@@ -71,7 +73,7 @@ If `plugins list` shows Waypoint is disabled, run `hermes -p "$profile" plugins 
 
 ### Verify in the serving session
 
-In the intended session, ask Hermes to call `mission_knowledge(action="check", mission="parser-investigation")` and inspect the actual tool result. The published `v0.1.0-alpha.2` quickstart pin predates `check`; use `status` there. An enabled profile exposes the tool through an adaptive binding or a verified guided receipt. If installation and the saved adaptive binding look correct but the tool is absent, check the platform's selection with `hermes -p "$profile" tools list --platform cli` (replace `cli` with your platform). That checks a fresh process, not the running gateway or chat.
+In the intended session, ask Hermes to call `mission_knowledge(action="check", mission="parser-investigation")` and inspect the actual tool result. An enabled profile exposes the tool through an adaptive binding or a verified guided receipt. If installation and the saved adaptive binding look correct but the tool is absent, check the platform's selection with `hermes -p "$profile" tools list --platform cli` (replace `cli` with your platform). That checks a fresh process, not the running gateway or chat.
 
 | Check state | What to do |
 | --- | --- |
@@ -80,7 +82,7 @@ In the intended session, ask Hermes to call `mission_knowledge(action="check", m
 | `store missing` | The checked binding matched, but no store exists at the configured path. Recheck the path and the invitation; do not initialize a replacement. |
 | `store unavailable` | The checked binding matched, but the store could not be read as a supported Waypoint store. Have the operator check filesystem access and store format. |
 | `binding mismatch` | The loaded binding differs from this profile's literal saved adaptive binding. Neither store was queried. If you just changed that binding, stop old callers and refresh the intended runtime. If a fresh registration still differs, ask the profile administrator to check configuration overrides. |
-| `binding unverified` | No comparable adaptive binding was available to check. Check the saved settings separately. Missing, malformed, nonadaptive, legacy, or variable-based bindings and runtimes with frozen or non-local configuration can produce this result. |
+| `binding unverified` | No comparable adaptive binding was available to check. Check the saved settings separately. Causes include missing, malformed, nonadaptive, legacy or variable-based bindings; frozen or non-local configuration; and Hermes builds missing the configuration diagnostic helpers. |
 
 Check returns no binding values or mission contents. It does not attempt SQLite recovery. If a trusted store is temporarily unavailable after an interruption, ordinary `status` can recover a pending journal. Already-loaded handlers can still use their captured settings. Actual writes apply their own mutation and reservation checks.
 

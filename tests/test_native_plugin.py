@@ -904,7 +904,7 @@ os._exit(0)
                 candidate = next(p for p in manager.list_plugins() if p['key'] == 'hermes-waypoint')
                 self.assertTrue(candidate['enabled'], candidate)
                 self.assertIsNone(candidate['error'], candidate)
-                self.assertEqual(candidate['version'], '0.1.0-alpha.2')
+                self.assertEqual(candidate['version'], '0.1.0-alpha.3')
                 self.assertIsNotNone(manager.find_plugin_skill('hermes-waypoint:adaptive-exploration'))
                 managers.append(manager)
             finally:
