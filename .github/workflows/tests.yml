@@ -32,7 +32,7 @@ jobs:
         run: |
           umask 022
           quickstart_repo="$RUNNER_TEMP/waypoint-quickstart.git"
-          quickstart_ref=refs/tags/v0.1.0-alpha.2
+          quickstart_ref=refs/tags/v0.1.0-alpha.3
           git init --bare "$quickstart_repo"
           git -C "$quickstart_repo" fetch --no-tags "$GITHUB_WORKSPACE" "HEAD:$quickstart_ref"
           git -C "$quickstart_repo" bundle create "$RUNNER_TEMP/waypoint-quickstart.bundle" "$quickstart_ref"

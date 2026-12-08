@@ -1,5 +1,5 @@
 name: hermes-waypoint
-version: "0.1.0-alpha.2"
+version: "0.1.0-alpha.3"
 description: Experimental opt-in mission knowledge, derived from Pwn Board
 manifest_version: 2
 api_version: 1
