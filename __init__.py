@@ -3,36 +3,6 @@ import json
 from pathlib import Path
 
 
-def _saved_binding(config_path, plugin_id):
-    """Read only the selected local profile's literal saved binding for diagnosis."""
-    try:
-        from hermes_cli.config_backend import ConfigBackendUnavailable
-
-        try:
-            from agent.safe_worker_policy import worker_config_snapshot
-            from hermes_cli.config import get_config_path, read_user_config_raw
-            from hermes_cli.config_backend import supports_file_tooling
-            from hermes_scope import current_scope
-
-            scope = current_scope()
-            if scope is not None and (not scope.is_local or get_config_path() != config_path):
-                return None
-            if worker_config_snapshot() is not None or not supports_file_tooling():
-                return None  # No bypass of frozen or non-local config.
-            # Merged config reads can fall back to old values and write backups.
-            # The native raw diagnostic reader does neither and needs no scope switch.
-            value = read_user_config_raw(config_path)
-        except ConfigBackendUnavailable:
-            return None  # Hermes uses a SystemExit subclass; other exits propagate.
-    except Exception:
-        return None  # Missing helpers or unreadable config must not expose details.
-    for key in ("plugins", "entries", plugin_id, "settings", "binding"):
-        if not isinstance(value, dict):
-            return None
-        value = value.get(key)
-    return value
-
-
 def _literal_adaptive_binding(value):
     from .board_store import valid_name
 
@@ -53,11 +23,18 @@ def _literal_adaptive_binding(value):
 
 
 def register(ctx):
-    # One profile-scoped snapshot, never ambient process environment or model
-    # arguments. Direct/managed register nothing and do not touch domain state.
+    from .guided import Guided, capture_config_path, register_cli, saved_binding
+
+    # Registration captures one profile; operator commands independently verify it.
+    config_path, plugin_id = capture_config_path(), ctx.plugin_id
     binding = ctx.get_config("binding", {})
+    guided = Guided(config_path, plugin_id, binding)
+    register_cli(ctx, guided)
     if not isinstance(binding, dict) or set(binding) - {"mode", "store", "actor"}:
         raise ValueError("invalid Waypoint binding: expected mode, store and actor")
+    receipt = guided.discover() if not binding else None
+    if receipt:
+        binding = dict(mode="adaptive", store=receipt.store, actor=receipt.actor)
     mode = binding.get("mode", "direct")
     if mode not in {"direct", "managed", "adaptive"}:
         raise ValueError("unknown Waypoint mode")
@@ -66,15 +43,16 @@ def register(ctx):
     path = binding.get("store")
     if not isinstance(path, str) or not Path(path).is_absolute():
         raise ValueError("Waypoint binding.store must be an absolute dedicated store path")
-    from hermes_cli.config import get_config_path
-
     from .board_store import MAX_DETAIL_IDS, Refused, valid_name
     from .mission import ACTIONS, Application
 
-    config_path, plugin_id = get_config_path(), ctx.plugin_id
     captured = dict(mode="adaptive", store=path, actor=binding.get("actor"))
-    app = Application(mode="adaptive", store_path=path, actor=captured["actor"])
-    app.store()  # validate binding only; no connection/initialization
+    selection = receipt.selection if receipt else None
+    anchor = (selection.mission, selection.record) if selection else None
+    app = Application(mode="adaptive", store_path=path, actor=captured["actor"],
+                      invitation_anchor=anchor)
+    if not receipt:
+        app.store()  # validate native binding only; no connection/initialization
 
     def check(params):
         if set(params) != {"action", "mission"}:
@@ -84,11 +62,12 @@ def register(ctx):
         except Refused:
             raise Refused("invalid mission check request") from None
 
-        saved = _saved_binding(config_path, plugin_id)
-        if not _literal_adaptive_binding(saved):
-            return {"state": "binding unverified"}
-        if saved != captured:
-            return {"state": "binding mismatch"}
+        if not receipt:
+            saved = saved_binding(config_path, plugin_id)
+            if not _literal_adaptive_binding(saved):
+                return {"state": "binding unverified"}
+            if saved != captured:
+                return {"state": "binding mismatch"}
         try:
             store = app.store()
         except (ValueError, OSError, RuntimeError):
@@ -138,10 +117,21 @@ def register(ctx):
         },
     }
 
+    invited_mission = selection.mission if selection else None
+    if invited_mission:
+        schema["parameters"]["properties"]["mission"]["enum"] = [invited_mission]
+
     def handle(params, **kwargs):
+        is_check = isinstance(params, dict) and params.get("action") == "check"
         try:
-            result = (check(params) if isinstance(params, dict) and params.get("action") == "check"
-                      else app.handle(params))
+            if receipt and guided.discover() != receipt:
+                state = "guided registration stale or unverified"
+                if is_check:
+                    return json.dumps({"ok": True, "result": {"state": state}})
+                raise Refused(state)
+            if receipt and (not isinstance(params, dict) or params.get("mission") != invited_mission):
+                raise Refused("guided mission mismatch")
+            result = check(params) if is_check else app.handle(params)
             return json.dumps({"ok": True, "result": result}, ensure_ascii=False)
         except (ValueError, TypeError) as error:
             return json.dumps({"ok": False, "error": str(error)})

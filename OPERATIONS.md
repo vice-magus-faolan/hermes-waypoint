@@ -8,11 +8,41 @@ Follow the [first-mission quickstart](README.md#first-mission) for pinned instal
 
 Protect the directory and backups using OS access controls. Actor labels are for attribution, not authentication or access control. Only share the store with trusted participants, including any same-UID callers, and read the [trust and timing limits](README.md#limits). Treat stored or exported text as untrusted evidence and submit only sanitized summaries. Use ordinary native permissions for any effects, including access to the operator CLI.
 
-Keep separate `HERMES_HOME` directories, session and board databases, credentials and provider settings for each participant. Leave unrelated profiles unconfigured and disabled. Native registration snapshots one profile's complete binding. Later environment and config changes leave loaded handlers pointing at their captured binding. No hook captures output or injects mission graphs.
+Keep separate `HERMES_HOME` directories, session and board databases, credentials and provider settings for each participant. Leave unrelated profiles unconfigured and disabled. Native registration snapshots one profile's complete binding. Manually bound handlers retain their captured binding when environment or config changes. No hook captures output or injects mission graphs.
 
 `binding.mode` may be `direct`, `managed` or `adaptive`; missing binding defaults to direct. Direct/managed register no tool or bundled skill and touch no domain state. Setting mode does not perform or dispatch work. `ADAPTIVE_STORE` and `ADAPTIVE_PROFILE` remain explicit **standalone CLI** inputs only; CLI mode is its positional argument, independent of `ADAPTIVE_MODE`.
 
-## Check, join or leave a mission
+## Guided participation in a fresh local session
+
+Install and enable Waypoint separately with native Hermes in each authorized profile. The owner's profile needs a literal saved adaptive binding whose actor owns the mission. The recipient needs an enabled profile with an unset or empty binding. Existing direct, managed, and adaptive settings take precedence over a guided selection.
+
+The owner appends a sanitized finding and uses its returned record ID:
+
+```sh
+hermes -p investigator-a waypoint invite parser-investigation RETURNED_RECORD_ID
+```
+
+Share the returned token and separately tell the recipient which shared filesystem store to select. The token contains exact mission and record IDs and a fingerprint of the canonical absolute store path. It carries no credential, signature, actor, or usable path. This flow assumes a same-host shared filesystem and existing OS access for trusted participants.
+
+```sh
+hermes -p investigator-b waypoint join "$token" --store "$store" --actor investigator-b
+hermes -p investigator-b waypoint join "$token" --store "$store" --actor investigator-b --confirm
+hermes -p investigator-b waypoint continue
+```
+
+Set `token` to the invitation and `store` to the authorized absolute path. Use your own actor label. The first join previews the exact selection. Confirm only after checking it. Confirmation repeats validation and saves a private receipt in the selected Hermes profile. A different saved selection or any explicit binding blocks join. A fingerprint mismatch means the selected path differs. An unavailable store could not be opened as a supported database without recovery. A missing or stale target means the exact mission or record was absent from the readable store.
+
+Start a fresh local session in the same profile (`hermes -p investigator-b`), then request the `check` and `detail` calls printed by `continue`. A paused mission keeps the invited evidence readable. Joining provides no mutation allowance or grant. A loaded guided handler refuses further calls if its selection changes, becomes unverified, or loses the exact record that identifies the invitation. Use `continue` and a fresh local session to verify the current selection.
+
+Stop participating sessions before leaving. Leave removes only the receipt matching the supplied token, even if a newer native binding is present. Native config and enablement stay as saved. Leave cannot cancel work already in flight.
+
+```sh
+hermes -p investigator-b waypoint leave "$token"
+```
+
+The guided commands operate on a local POSIX file-backed profile and start no model turns or gateway refreshes. For manually bound serving sessions, follow the runtime-specific verification below.
+
+## Manually bind, check or leave a mission
 
 Ask the inviter for the exact mission ID, absolute store path, mission owner, intended profile, and an exact peer record ID if one exists. In the example below, `investigator-a` and `investigator-b` share `parser-investigation`, owned by the standalone operator `operator`. Confirm that your profile is authorized to participate and can access the store before binding. Use your own actor label.
 
@@ -41,7 +71,7 @@ If `plugins list` shows Waypoint is disabled, run `hermes -p "$profile" plugins 
 
 ### Verify in the serving session
 
-In the intended session, ask Hermes to call `mission_knowledge(action="check", mission="parser-investigation")` and inspect the actual tool result. The published `v0.1.0-alpha.2` quickstart pin predates `check`; use `status` there. An absent, disabled, unbound, direct or managed plugin does not expose the tool. If installation and the saved adaptive binding look correct but the tool is absent, check the platform's selection with `hermes -p "$profile" tools list --platform cli` (replace `cli` with your platform). That checks a fresh process, not the running gateway or chat.
+In the intended session, ask Hermes to call `mission_knowledge(action="check", mission="parser-investigation")` and inspect the actual tool result. The published `v0.1.0-alpha.2` quickstart pin predates `check`; use `status` there. An enabled profile exposes the tool through an adaptive binding or a verified guided receipt. If installation and the saved adaptive binding look correct but the tool is absent, check the platform's selection with `hermes -p "$profile" tools list --platform cli` (replace `cli` with your platform). That checks a fresh process, not the running gateway or chat.
 
 | Check state | What to do |
 | --- | --- |

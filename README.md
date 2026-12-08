@@ -108,7 +108,7 @@ Call mission_knowledge with {"action":"page","mission":"parser-investigation","k
 Call mission_knowledge with {"action":"detail","mission":"parser-investigation","record_id":"REPLACE_WITH_RETURNED_ID"}. Show me the full record.
 ```
 
-Replace `REPLACE_WITH_RETURNED_ID` with the exact ID returned by append or page. Start with detail when a peer already gave you an ID. For a shared invitation or a tool missing from your session, see [check, join or leave a mission](OPERATIONS.md#check-join-or-leave-a-mission). See also [participation and record links](OPERATIONS.md#participate-without-creating-another-task-queue) and the [bundled exploration skill](skills/adaptive-exploration/SKILL.md).
+Replace `REPLACE_WITH_RETURNED_ID` with the exact ID returned by append or page. Start with detail when a peer already gave you an ID. See [guided participation](OPERATIONS.md#guided-participation-in-a-fresh-local-session) for invitations, or [verify in the serving session](OPERATIONS.md#verify-in-the-serving-session) if the tool is missing. See also [participation and record links](OPERATIONS.md#participate-without-creating-another-task-queue) and the [bundled exploration skill](skills/adaptive-exploration/SKILL.md).
 
 ### 5. Stop or read later
 

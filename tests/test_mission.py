@@ -260,10 +260,10 @@ class MissionTests(unittest.TestCase):
                 self.tools = []
                 self.binding = {}
             def get_config(self, key, default=None): return self.binding
+            def register_cli_command(self, **command): pass
             def register_tool(self, **tool): self.tools.append(tool)
             def register_skill(self, *args, **kwargs): pass
         ctx = Context()
-        ctx.binding = {}
         plugin.register(ctx)
         self.assertEqual(ctx.tools, [])
         ctx.binding = dict(mode='adaptive', store=str(self.path), actor='bound-actor')

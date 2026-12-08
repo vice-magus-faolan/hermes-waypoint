@@ -59,6 +59,10 @@ class Refused(ValueError):
     """Invalid knowledge request or exhausted exploration, not a native denial."""
 
 
+class InvitationTargetMissing(Refused):
+    """The exact record identifying the invited mission is no longer present."""
+
+
 def require(condition, message):
     if not condition:
         raise Refused(message)
@@ -95,8 +99,9 @@ class Store:
     this store; it is not an access-control boundary or an executable queue.
     """
 
-    def __init__(self, path):
+    def __init__(self, path, *, invitation_anchor=None):
         self.path = _path(path)
+        self.invitation_anchor = invitation_anchor
 
     @classmethod
     def initialize(cls, path):
@@ -132,6 +137,8 @@ class Store:
                     "unsupported store version; use its matching source for recovery")
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            if self.invitation_anchor is not None:
+                self._require_invitation_anchor(db)
             yield db
             db.commit()
         except BaseException:
@@ -140,6 +147,11 @@ class Store:
             raise
         finally:
             db.close()
+
+    def _require_invitation_anchor(self, db):
+        if db.execute("SELECT 1 FROM records WHERE mission=? AND id=?",
+                      self.invitation_anchor).fetchone() is None:
+            raise InvitationTargetMissing("invitation target missing or stale")
 
     @staticmethod
     def _mission(db, mission):
@@ -367,6 +379,8 @@ class Store:
                 reason = self._mutation_denial(row, time.time())
         except FileNotFoundError:
             return {"state": "store missing"}
+        except InvitationTargetMissing:
+            return {"state": "invitation target missing or stale"}
         except (sqlite3.Error, Refused, OSError, TypeError):
             return {"state": "store unavailable"}
         if reason is not None:
