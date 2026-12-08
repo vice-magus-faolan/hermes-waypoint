@@ -42,7 +42,7 @@ else
 fi
 ```
 
-Continue only if Waypoint is absent and its binding is unset or empty. “Config key not set” is expected for an unused binding. For an existing install or binding, see [check, join or leave a mission](OPERATIONS.md#check-join-or-leave-a-mission).
+Continue only if Waypoint is absent and its binding is unset or empty. “Config key not set” is expected for an unused binding. For an existing install or binding, see [Manually bind, check or leave a mission](OPERATIONS.md#manually-bind-check-or-leave-a-mission).
 
 ```sh
 waypoint_url=https://github.com/vice-magus-faolan/hermes-waypoint.git
@@ -118,7 +118,7 @@ Stop participating sessions, then disable Waypoint in the selected profile.
 hermes -p "$profile" plugins disable hermes-waypoint
 ```
 
-Type `exit` to return to your original shell. Evidence remains available through the standalone CLI. See [check, join or leave a mission](OPERATIONS.md#check-join-or-leave-a-mission) to clear or restore the saved binding, [suspend or resume a mission](OPERATIONS.md#suspend-and-explicitly-resume-the-same-mission) and [backup and recovery](OPERATIONS.md#backup-version-pinned-recovery-and-rollback).
+Type `exit` to return to your original shell. Evidence remains available through the standalone CLI. See [Manually bind, check or leave a mission](OPERATIONS.md#manually-bind-check-or-leave-a-mission) to clear or restore the saved binding, [suspend or resume a mission](OPERATIONS.md#suspend-and-explicitly-resume-the-same-mission) and [backup and recovery](OPERATIONS.md#backup-version-pinned-recovery-and-rollback).
 
 ## Limits
 
