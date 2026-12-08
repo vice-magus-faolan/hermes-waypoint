@@ -45,16 +45,16 @@ class NativePluginTests(unittest.TestCase):
         self.manager = PluginManager(scope_key=str(self.home))
         self.addCleanup(self.manager.unload)
 
-    def copy_plugin(self, home):
+    def copy_plugin(self, home, *, enabled=True):
         plugin = home / 'plugins' / 'hermes-waypoint'
         plugin.mkdir(parents=True)
         # Copy only declared product inputs, never ignored files, caches,
         # credentials or the retained recovery helpers from the checkout.
-        for name in ('__init__.py', 'plugin.yaml', 'mission.py', 'board_store.py'):
+        for name in ('__init__.py', 'plugin.yaml', 'mission.py', 'board_store.py', 'guided.py'):
             shutil.copyfile(ROOT / name, plugin / name)
         shutil.copytree(ROOT / 'skills', plugin / 'skills')
-        (home / 'config.yaml').write_text(
-            'plugins:\n  enabled: [hermes-waypoint]\n', encoding='utf-8')
+        selected = '[hermes-waypoint]' if enabled else '[]'
+        (home / 'config.yaml').write_text(f'plugins:\n  enabled: {selected}\n', encoding='utf-8')
 
     def discover(self, mode, *, manager=None, actor='bound-investigator'):
         from hermes_cli.plugins import save_plugin_setting
@@ -75,7 +75,7 @@ class NativePluginTests(unittest.TestCase):
         self.assertTrue(plugin['enabled'], plugin)
         self.assertIsNone(plugin['error'], plugin)
         self.assertEqual(plugin['source'], 'user')
-        self.assertEqual((plugin['hooks'], plugin['middleware'], plugin['commands']), (0, 0, 0))
+        self.assertEqual((plugin['hooks'], plugin['middleware']), (0, 0))
         return plugin
 
     def call(self, **arguments):
@@ -656,6 +656,192 @@ os._exit(0)
                 self.assertEqual(config_path.read_bytes(), saved_config)
                 self.assertEqual(broken.read_bytes(), before)
 
+    def test_native_guided_participation_from_fresh_profiles(self):
+        from hermes_cli.plugins import PluginManager
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+        from board_store import Store
+
+        base = self.root / '.hermes'
+        base.mkdir()
+        env = {**os.environ, 'HOME': str(self.root), 'HERMES_HOME': str(base),
+               'TMPDIR': str(self.root), 'XDG_CACHE_HOME': str(self.root / 'cache'),
+               'PYTHONDONTWRITEBYTECODE': '1'}
+
+        def cli(*args, success=True):
+            result = subprocess.run([sys.executable, '-m', 'hermes_cli.main', *args], env=env,
+                                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+            return (result.stderr + result.stdout).strip()
+
+        def profile(name):
+            cli('profile', 'create', name, '--no-alias', '--no-credentials')
+            config = Path(cli('-p', name, 'config', 'path').splitlines()[-1])
+            self.assertTrue(config.is_relative_to(self.root))
+            # Guided participation starts after installation and enablement;
+            # the separate native installer test covers dependency admission.
+            self.copy_plugin(config.parent)
+            return config
+
+        def bind(name, path, actor):
+            cli('-p', name, 'config', 'set', 'plugins.entries.hermes-waypoint.settings.binding',
+                json.dumps(dict(mode='adaptive', store=str(path), actor=actor)))
+
+        def scoped(home, call, *args, **kwargs):
+            token = set_hermes_home_override(home)
+            try:
+                return call(*args, **kwargs)
+            finally:
+                reset_hermes_home_override(token)
+
+        def discover(home):
+            manager = PluginManager(scope_key=str(home))
+            self.addCleanup(manager.unload)
+            scoped(home, manager.discover_and_load)
+            return manager
+
+        def make_store(path):
+            store = Store.initialize(path)
+            store.create('shared', actor=owner, origin='Fixture origin',
+                         goal='Private fixture goal', acceptance='Fixture acceptance')
+            return store
+
+        owner, peer = 'guided-owner', 'guided-peer'
+        owner_home = profile(owner).parent
+        config = profile(peer)
+        home = config.parent
+        receipt = home / 'waypoint-participation.json'
+        lock = receipt.with_suffix('.lock')
+
+        def operator(*args, **kwargs):
+            return cli('-p', peer, 'waypoint', *args, **kwargs)
+
+        def dispatch(**args):
+            return scoped(home, self.scoped_call, home, **args)
+
+        store = make_store(self.path)
+        alternate = self.root / 'second' / self.path.name
+        alternate.parent.mkdir()
+        other_id = make_store(alternate).append('shared', actor=owner, kind='evidence', text='Different finding')
+        bind(owner, self.path, owner)
+        discover(owner_home)
+
+        def invite(finding):
+            record = scoped(owner_home, self.scoped_result, owner_home, action='append',
+                            mission='shared', kind='evidence', text=finding)
+            output = cli('-p', owner, 'waypoint', 'invite', 'shared', record)
+            token, = [line for line in output.splitlines() if line.startswith('wp1.')]
+            return record, token
+
+        evidence, token = invite('Exact owner finding')
+        second_id, other_token = invite('Second owner finding')
+        self.assertNotEqual(evidence, other_id)
+        sibling_mission = store.create('sibling-mission', actor=owner, origin='Fixture origin',
+                                       goal='Keep sibling evidence separate', acceptance='Fixture acceptance')
+        sibling_id = store.append(sibling_mission, actor=owner, kind='evidence', text='Sibling mission finding')
+        join = ('--store', str(self.path), '--actor', peer)
+        stores_before = self.path.read_bytes(), alternate.read_bytes()
+
+        empty = discover(home)
+        self.assertIsNone(self.registry.get_entry('mission_knowledge', scope=str(home)))
+        empty.unload()
+        config_bytes = config.read_bytes()
+        wrong = operator('join', token, '--store', str(alternate), '--actor', peer, success=False)
+        self.assertIn('store selection mismatch', wrong)
+        missing = operator('join', token.replace(evidence, other_id), *join, success=False)
+        self.assertIn('target missing or stale', missing)
+        preview = operator('join', token, *join)
+        self.assertIn(evidence, preview)
+        self.assertEqual(config.read_bytes(), config_bytes)
+        self.assertFalse(receipt.exists())
+        self.assertFalse(lock.exists())
+
+        bind(peer, alternate, peer)
+        bound_bytes = config.read_bytes()
+        declined = operator('join', token, *join, '--confirm', success=False)
+        self.assertEqual(config.read_bytes(), bound_bytes)
+        self.assertFalse(receipt.exists())
+        self.assertFalse(lock.exists())
+        for output in (token, preview, wrong, missing, declined):
+            for hidden in (str(self.path), str(alternate), owner, peer, other_id,
+                           'Exact owner finding', 'Different finding', 'Private fixture goal'):
+                self.assertNotIn(hidden, output)
+        config.write_bytes(config_bytes)
+
+        operator('join', token, *join, '--confirm')
+        receipt_bytes = receipt.read_bytes()
+        self.assertEqual(receipt.stat().st_mode & 0o777, 0o600)
+        operator('join', token, *join, '--confirm')
+        operator('join', other_token, *join, '--confirm', success=False)
+        self.assertEqual(receipt.read_bytes(), receipt_bytes)
+        self.assertEqual(config.read_bytes(), config_bytes)
+        self.assertEqual((self.path.read_bytes(), alternate.read_bytes()), stores_before)
+
+        loaded = discover(home)
+        self.assertIsNotNone(self.registry.get_entry('mission_knowledge', scope=str(home)))
+        self.assertFalse(dispatch(action='status', mission='different')['ok'])
+        found = dispatch(action='detail', mission='shared', record_id=evidence)['result']
+        self.assertEqual((found['id'], found['author'], found['text']),
+                         (evidence, owner, 'Exact owner finding'))
+        sibling_detail = dispatch(action='detail', mission=sibling_mission, record_id=sibling_id)
+        self.assertEqual(sibling_detail, dict(ok=False, error='guided mission mismatch'))
+        self.assertEqual(self.path.read_bytes(), stores_before[0])
+
+        # A same-slug database can take over the original filename after join.
+        # The anchor must be checked inside the registered operation, even for a write.
+        saved_store = self.path.with_suffix('.saved')
+        self.path.rename(saved_store)
+        try:
+            shutil.copyfile(alternate, self.path)
+            self.assertEqual(dispatch(action='check', mission='shared')['result']['state'],
+                             'invitation target missing or stale')
+            rejected = dispatch(action='append', mission='shared', kind='evidence', text='Wrong store')
+            self.assertEqual(rejected, dict(ok=False, error='invitation target missing or stale'))
+            self.assertEqual(self.path.read_bytes(), stores_before[1])
+        finally:
+            saved_store.replace(self.path)
+
+        loaded.unload()
+        store.pause('shared', actor=owner, reason='Owner paused the trial')
+        continuation = operator('continue')
+        for value in ('hermes', '"check"', '"detail"', '"shared"', evidence):
+            self.assertIn(value, continuation)
+        self.assertNotIn(str(home), continuation)
+        loaded = discover(home)
+        self.assertFalse(dispatch(action='check', mission='shared')['result']['writable'])
+        self.assertEqual(dispatch(action='detail', mission='shared', record_id=evidence)['result'], found)
+
+        operator('leave', token)
+        self.assertFalse(receipt.exists())
+        self.assertFalse(dispatch(action='detail', mission='shared', record_id=evidence)['ok'])
+        self.assertEqual(dispatch(action='check', mission='shared')['result']['state'],
+                         'guided registration stale or unverified')
+        operator('join', token, *join, '--confirm')
+        self.assertNotEqual(receipt.read_bytes(), receipt_bytes)
+        self.assertFalse(dispatch(action='detail', mission='shared', record_id=evidence)['ok'])
+        operator('leave', token)
+        operator('join', other_token, *join, '--confirm')
+        operator('leave', token, success=False)
+        self.assertIn(second_id, operator('continue'))
+        loaded.unload()
+        loaded = discover(home)
+        self.assertEqual(dispatch(action='detail', mission='shared', record_id=second_id)['result']['id'], second_id)
+
+        bind(peer, alternate, 'new-manual-actor')
+        bound_bytes = config.read_bytes()
+        self.assertFalse(dispatch(action='detail', mission='shared', record_id=second_id)['ok'])
+        operator('continue', success=False)
+        operator('leave', other_token)
+        self.assertFalse(receipt.exists())
+        self.assertEqual(config.read_bytes(), bound_bytes)
+        loaded.unload()
+        manual = discover(home)
+        self.assertEqual(dispatch(action='detail', mission='shared', record_id=other_id)['result']['id'], other_id)
+        manual.unload()
+        config.write_bytes(config_bytes)
+        discover(home)
+        self.assertIsNone(self.registry.get_entry('mission_knowledge', scope=str(home)))
+        operator('continue', success=False)
+
     def test_native_installer_disabled_enable_disable_and_profile_multiplex(self):
         from hermes_cli import plugins_cmd
         from hermes_cli.config import read_user_config_raw, unset_config_value
@@ -674,7 +860,7 @@ os._exit(0)
         # Exercise the complete declared shipping tree, including native scan
         # of docs/verification inputs, without copying ignored recovery files.
         inputs = (
-            '__init__.py', 'plugin.yaml', 'mission.py', 'board_store.py',
+            '__init__.py', 'plugin.yaml', 'mission.py', 'board_store.py', 'guided.py',
             'LICENSE', 'NOTICE.md', 'README.md', 'OPERATIONS.md',
             'SECURITY.md', 'RELEASE-NOTES.md',
             'skills/adaptive-exploration/SKILL.md',

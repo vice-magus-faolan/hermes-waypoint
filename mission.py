@@ -25,12 +25,13 @@ class Application:
     state, model schema or prompt contribution. No hook is registered in any mode.
     """
 
-    def __init__(self, *, mode="direct", store_path=None, actor=None):
+    def __init__(self, *, mode="direct", store_path=None, actor=None, invitation_anchor=None):
         if mode not in {"direct", "managed", "adaptive"}:
             raise ValueError("unknown mode")
         self.mode = mode
         self.store_path = store_path
         self.actor = actor
+        self.invitation_anchor = invitation_anchor
 
     def store(self):
         if self.mode != "adaptive" or not self.store_path or not self.actor:
@@ -40,7 +41,10 @@ class Application:
         else:
             from board_store import Store, valid_name
         valid_name(self.actor)
-        return Store(self.store_path)
+        store = Store(self.store_path, invitation_anchor=self.invitation_anchor)
+        if self.invitation_anchor is not None and str(store.path) != self.store_path:
+            raise ValueError("store selection mismatch")
+        return store
 
     def handle(self, params, **kwargs):
         """Deliberate sanitized knowledge only; ignores runtime routing metadata."""
