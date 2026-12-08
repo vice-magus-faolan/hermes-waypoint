@@ -254,6 +254,8 @@ class MissionTests(unittest.TestCase):
         self.addCleanup(sys.modules.pop, spec.name, None)
         spec.loader.exec_module(plugin)
         class Context:
+            plugin_id = 'hermes-waypoint'
+
             def __init__(self):
                 self.tools = []
                 self.binding = {}
@@ -274,3 +276,11 @@ class MissionTests(unittest.TestCase):
         self.assertEqual(self.store.detail('regression', reply['result'])['author'], 'bound-actor')
         denied = json.loads(tool['handler'](dict(action='status', mission='regression', actor='operator')))
         self.assertFalse(denied['ok'])
+
+        # Registration succeeded, but the serving runtime lacks a diagnostic helper.
+        before = self.path.read_bytes()
+        for module in ('hermes_cli.config_backend', 'agent.safe_worker_policy'):
+            with self.subTest(missing=module), patch.dict(sys.modules, {module: None}):
+                reply = json.loads(tool['handler'](dict(action='check', mission='regression')))
+                self.assertEqual(reply, dict(ok=True, result=dict(state='binding unverified')))
+                self.assertEqual(self.path.read_bytes(), before)

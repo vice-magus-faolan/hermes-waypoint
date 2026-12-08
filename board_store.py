@@ -118,11 +118,12 @@ class Store:
         return store
 
     @contextmanager
-    def _db(self, write=False):
+    def _db(self, write=False, *, recover=True):
         # SQLite may need write access to roll back a hot journal on a read.
-        # mode=rw never creates a file; check identity before starting the
-        # application's transaction so an arbitrary/native DB is never adopted.
-        db = sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=5)
+        # An availability check does not attempt recovery. Neither mode creates
+        # a missing store, and both verify identity before the transaction.
+        mode = "rw" if write or recover else "ro"
+        db = sqlite3.connect(f"{self.path.as_uri()}?mode={mode}", uri=True, timeout=5)
         db.row_factory = sqlite3.Row
         try:
             require(db.execute("PRAGMA application_id").fetchone()[0] == APPLICATION_ID,
@@ -350,6 +351,27 @@ class Store:
             current["time_expired"] = time.time() >= current["deadline"]
             current["grants"] = db.execute("SELECT count(*) FROM grants WHERE mission=?", (mission,)).fetchone()[0]
             return current
+
+    def check(self, mission):
+        """Read just the exact mission's eligibility, without attempting recovery."""
+        valid_name(mission)
+        try:
+            self.path.stat()
+            with self._db(recover=False) as db:
+                row = db.execute(
+                    "SELECT cancelled, paused, deadline, steps_used, step_budget FROM missions WHERE id=?",
+                    (mission,),
+                ).fetchone()
+                if row is None:
+                    return {"state": "mission missing"}
+                reason = self._mutation_denial(row, time.time())
+        except FileNotFoundError:
+            return {"state": "store missing"}
+        except (sqlite3.Error, Refused, OSError, TypeError):
+            return {"state": "store unavailable"}
+        if reason is not None:
+            return {"state": "readable", "writable": False, "reason": reason}
+        return {"state": "readable", "writable": True}
 
     def page(self, mission, *, offset=0, limit=10, kind=None):
         integer(offset, 0, MAX_STEPS, "offset")
