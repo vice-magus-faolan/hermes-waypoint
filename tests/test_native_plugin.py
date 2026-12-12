@@ -952,7 +952,7 @@ os._exit(0)
         refuse(ordinary, 'append', kind='evidence', text='must not enroll', reason='no Waypoint selection')
         self.assertEqual(sorted(self.home.glob('waypoint-session-*')), snapshot)
         refuse(a, 'detail', mission='sibling', record_id=sibling, reason='session mission mismatch')
-        refuse(a, 'detail', record_id=seed_b, reason='record')
+        refuse(a, 'detail', record_id=seed_b, reason='unknown or cross-mission reference')
         self.assertFalse(self.call(action='check', mission='shared').get('ok'))  # no agent metadata
         a._inherited_conversation_id = b.session_id  # Hermes sets this on delegated/forked agents
         refuse(a, 'check', reason='session identity')
