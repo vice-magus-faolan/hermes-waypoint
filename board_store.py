@@ -395,8 +395,9 @@ class Store:
             current = self._mission(db, mission)
             rows = db.execute("SELECT id FROM records WHERE mission=? ORDER BY seq", (mission,))
             records = [self._record(db, mission, row['id']) for row in rows]
+            now = time.time()
             self._add_correction_links(db, mission, records)
-            self._add_intent_readiness(db, current, time.time(), records)
+            self._add_intent_readiness(db, current, now, records)
             items = []
             for record in records:
                 kind = record['kind']
@@ -412,7 +413,7 @@ class Store:
             items.sort(key=lambda item: order[item['kind']])
             selected = items[offset:offset + limit]
             following = offset + len(selected)
-            return {'goal': current['goal'], 'reason': self._mutation_denial(current, time.time()),
+            return {'goal': current['goal'], 'reason': self._mutation_denial(current, now),
                     'items': selected, 'total': len(items), 'offset': offset,
                     'omitted': len(items) - len(selected),
                     'next_offset': following if following < len(items) else None,
