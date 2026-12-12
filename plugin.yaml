@@ -10,5 +10,9 @@ config_schema:
     type: dict
     default: {}
     description: "Profile-owned mode, absolute store path and actor; no ambient environment fallback"
+  participation:
+    type: str
+    default: profile
+    description: "profile for legacy binding, or session for explicit per-session selections"
 provides_tools:
   - mission_knowledge

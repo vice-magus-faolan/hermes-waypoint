@@ -33,7 +33,7 @@ def capture_config_path():
         return None
 
 
-def read_binding(config_path, plugin_id, *, local=False):
+def read_settings(config_path, plugin_id, *, local=False):
     require(config_path is not None, UNVERIFIED)
     try:
         from hermes_cli.config_backend import ConfigBackendUnavailable
@@ -59,24 +59,17 @@ def read_binding(config_path, plugin_id, *, local=False):
         value = read_user_config_raw(config_path)
     except (ConfigBackendUnavailable, Exception):
         raise Refused(UNVERIFIED) from None
-    return extract_binding(value, plugin_id)
-
-
-def extract_binding(value, plugin_id):
     for key in ("plugins", "entries", plugin_id, "settings"):
         require(isinstance(value, dict), UNVERIFIED)
         if key not in value:
             return {}
         value = value[key]
     require(isinstance(value, dict), UNVERIFIED)
-    return value.get("binding", {})
+    return value
 
 
-def saved_binding(config_path, plugin_id):
-    try:
-        return read_binding(config_path, plugin_id)
-    except Refused:
-        return None
+def read_binding(config_path, plugin_id, *, local=False):
+    return read_settings(config_path, plugin_id, local=local).get("binding", {})
 
 
 def absolute_path(value):
@@ -163,6 +156,51 @@ def open_private(path, flags):
     return fd
 
 
+def read_private_json(path):
+    try:
+        fd = open_private(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, "rb") as stream:
+        payload = stream.read(MAX_RECEIPT + 1)
+    require(len(payload) <= MAX_RECEIPT, "invalid receipt")
+    value = json.loads(payload)
+    require(isinstance(value, dict), "invalid receipt")
+    return value
+
+
+@contextmanager
+def receipt_lock(path, *, exclusive=True, create=False):
+    import fcntl
+    fd = open_private(path.with_suffix(".lock"), os.O_RDWR | (os.O_CREAT if create else 0))
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        yield
+    finally:
+        os.close(fd)
+
+
+def publish_receipt(path, value, *, durable_rename=False):
+    payload = json.dumps(value).encode()
+    require(len(payload) <= MAX_RECEIPT, "invalid receipt")
+    stream = tempfile.NamedTemporaryFile(dir=path.parent, prefix=".waypoint-", delete=False)
+    temporary = Path(stream.name)
+    try:
+        with stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(path)
+        if durable_rename:
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 class Guided:
     def __init__(self, config_path, plugin_id, effective_binding):
         self.config_path = config_path
@@ -178,14 +216,10 @@ class Guided:
         require(self.binding() == {} and self.effective_binding == {}, "native binding already saved")
 
     def read(self):
-        try:
-            fd = open_private(self.path, os.O_RDONLY)
-        except FileNotFoundError:
+        value = read_private_json(self.path)
+        if value is None:
             return None
-        with os.fdopen(fd, "rb") as stream:
-            payload = stream.read(MAX_RECEIPT + 1)
-        require(len(payload) <= MAX_RECEIPT, "invalid receipt")
-        receipt = Receipt(**json.loads(payload))
+        receipt = Receipt(**value)
         receipt.validate()
         return receipt
 
@@ -196,30 +230,8 @@ class Guided:
         except (ValueError, OSError, TypeError, RuntimeError):
             return None
 
-    @contextmanager
     def lock(self):
-        import fcntl
-
-        fd = open_private(self.path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            yield
-        finally:
-            os.close(fd)
-
-    def publish(self, receipt):
-        payload = json.dumps(asdict(receipt)).encode()
-        require(len(payload) <= MAX_RECEIPT, "invalid receipt")
-        stream = tempfile.NamedTemporaryFile(dir=self.path.parent, prefix=".waypoint-", delete=False)
-        temporary = Path(stream.name)
-        try:
-            with stream:
-                stream.write(payload)
-                stream.flush()
-                os.fsync(stream.fileno())
-            temporary.replace(self.path)
-        finally:
-            temporary.unlink(missing_ok=True)
+        return receipt_lock(self.path, create=True)
 
     def invite(self, args):
         from . import _literal_adaptive_binding
@@ -251,7 +263,7 @@ class Guided:
         require(current is None or current.matches(token, path, actor), "different guided selection saved")
         selection.validate(store)
         if confirm and current is None:
-            self.publish(Receipt(token, path, actor, secrets.token_hex(16)))
+            publish_receipt(self.path, asdict(Receipt(token, path, actor, secrets.token_hex(16))))
         if confirm:
             print("Guided selection saved. Run waypoint continue in this profile.")
         else:
@@ -278,7 +290,7 @@ class Guided:
         print("Guided selection cleared.")
 
 
-def register_cli(ctx, guided):
+def register_cli(ctx, guided, sessions, mode):
     def setup(parser):
         commands = parser.add_subparsers(dest="waypoint_action", required=True)
         invite = commands.add_parser("invite")
@@ -291,16 +303,22 @@ def register_cli(ctx, guided):
         join.add_argument("--confirm", action="store_true")
         commands.add_parser("continue")
         commands.add_parser("leave").add_argument("token")
+        sessions.setup(commands.add_parser("session"))
 
     def handle(args):
         actions = {"invite": guided.invite, "join": guided.join,
                    "continue": guided.continue_session, "leave": guided.leave}
         try:
+            if args.waypoint_action == "session":
+                return sessions.operator(args)
+            if mode == "session":
+                raise Refused("use waypoint session commands in session participation mode")
             actions[args.waypoint_action](args)
         except Refused as error:
             raise SystemExit(str(error)) from None
         except (OSError, ValueError, TypeError, RuntimeError):
-            raise SystemExit("guided selection unavailable") from None
+            message = "session selection unavailable" if args.waypoint_action == "session" else "guided selection unavailable"
+            raise SystemExit(message) from None
 
     ctx.register_cli_command(name="waypoint", help="Manage local Waypoint participation",
                              setup_fn=setup, handler_fn=handle,

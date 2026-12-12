@@ -259,7 +259,7 @@ class MissionTests(unittest.TestCase):
             def __init__(self):
                 self.tools = []
                 self.binding = {}
-            def get_config(self, key, default=None): return self.binding
+            def get_config(self, key, default=None): return self.binding if key == 'binding' else default
             def register_cli_command(self, **command): pass
             def register_tool(self, **tool): self.tools.append(tool)
             def register_skill(self, *args, **kwargs): pass

@@ -128,6 +128,8 @@ Type `exit` to return to your original shell. Evidence remains available through
 
 See [store trust and profile isolation](OPERATIONS.md#store-trust-and-profile-isolation) for safe setup and sharing, and [security reporting](SECURITY.md) for vulnerabilities.
 
+For multiple independent investigations in one profile, see [session participation](OPERATIONS.md#participate-in-parallel-sessions-untagged-source). This feature is not part of the published alpha.3 tag used by the quickstart.
+
 ## Compatibility checks
 
 The compatibility suite uses Python 3.14 and unmodified Hermes at two fixed revisions. The floor is v0.23.3; these checks do not imply support for every other release.
@@ -137,7 +139,7 @@ The compatibility suite uses Python 3.14 and unmodified Hermes at two fixed revi
 | `standalone-tests` | `v0.23.3` | `caafe5389ae585ef77387a962aee05b1bcf17029` |
 | `standalone-tests-current` | `v0.23.6` | `a6d60eda2aa6d0bf59189a79647ca8e35600a141` |
 
-The [workflow](.github/workflows/tests.yml) tests GitHub's proposed merge result for a pull request and the pushed commit for a push to `main`. Both jobs use their pinned upstream `uv.lock` and run native validation, Doctor and the full product suite offline with a read-only committed source snapshot and disposable non-root state. The native suite exercises install, enable, disable and scoped dispatch with local Git fixtures and temporary profile homes.
+The [workflow](.github/workflows/tests.yml) tests GitHub's proposed merge result for a pull request and the pushed commit for a push to `main`. Both jobs use their pinned upstream `uv.lock` and run native validation, Doctor and the full product suite offline with a read-only committed source snapshot and disposable non-root state. The native suite covers install, enable, disable and scoped dispatch. The untagged session test uses Hermes' executor with two selected sessions and an unselected session in one registration, without contacting a model or running a gateway.
 
 Each job bundles a simulated lightweight `v0.1.0-alpha.3` tag pointing to the tested checkout in a separate local repository. In the container, the walkthrough runs the First mission shell blocks with only the Git URL replaced by the local fixture. The verifier checks both the SHA resolved by the shell and the installed Git HEAD against the independently supplied checkout SHA. It then checks tool registration in a fresh profile after install, enable and disable, and dispatches the documented append, page and detail calls through the native registry. Public HTTPS acceptance requires the published tag and a separate run of the unmodified install block. The walkthrough does not exercise a live gateway or model responses.
 
