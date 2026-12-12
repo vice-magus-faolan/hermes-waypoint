@@ -608,6 +608,136 @@ os._exit(0)
                     evidence_links=dict(links=[], total=0, omitted=0)))
                 self.assertEqual(detail.get('readiness'), row['readiness'])
 
+    def test_native_investigation_guide(self):
+        peer, clock, store = self.readiness_profiles()
+        for mission in ('guide', 'foreign'):
+            store.create(mission, actor='operator', origin='Synthetic', goal='Find parser cause',
+                         acceptance='Explain the failure', steps=100, seconds=600)
+
+        def call(action, **fields):
+            return self.scoped_result(peer, action=action, mission='guide', **fields)
+
+        old = call('append', kind='intent', text='Investigate old supported lead')
+        support = call('append', kind='evidence', text='Old supporting observation', refs=[old], polarity='positive')
+        clock.now += 100
+        held = call('append', kind='intent', text='Investigate disputed lead')
+        lease = call('reserve', intent=held, ttl=60)
+        observation = call('append', kind='evidence', text='Contrary observation', refs=[held], polarity='negative')
+        challenge = call('append', kind='challenge', text='Question this lead', refs=[held, observation])
+        newer = call('append', kind='intent', text='Recent untested lead')
+        attempt = call('reserve', intent=newer, ttl=30)
+        failed = call('finish', intent=newer, token=attempt['token'], text='Only this method failed', polarity='negative')
+        cite = call('append', kind='supersession', text='Citation only', refs=[support])
+        material = call('append', kind='supersession', text='Changed conclusion', refs=[old])
+        foreign = self.scoped_result(peer, action='append', mission='foreign', kind='intent', text='Foreign')
+        status = call('status')
+        before = self.path.read_bytes()
+        guide = call('guide')
+        self.assertEqual(guide['goal'], status['goal'])
+        entries = {entry['id']: entry for entry in guide['items']}
+        self.assertIn(old, entries)
+        self.assertIn(held, entries)
+        self.assertIn(newer, entries)
+        self.assertIn(challenge, entries)
+        self.assertIn(failed, entries)
+        self.assertNotIn(foreign, entries)
+        self.assertIn(support, entries[old]['pointers'])
+        self.assertIn(material, entries[old]['pointers'])
+        self.assertEqual(entries[held]['readiness']['state'], 'held')
+        self.assertEqual(entries[held]['readiness']['author'], 'peer-investigator')
+        self.assertIn(challenge, entries[held]['pointers'])
+        self.assertIn(failed, entries[newer]['pointers'])
+        page = call('page', kind='intent', limit=20)
+        by_id = {row['id']: row for row in page['records']}
+        for identity in (old, held, newer):
+            detail = call('detail', record_id=identity)
+            self.assertEqual(entries[identity]['readiness'], detail['readiness'])
+            self.assertEqual(detail['readiness'], by_id[identity]['readiness'])
+        self.assertIn('positive', entries[old]['reason'])
+        self.assertIn('negative', entries[newer]['reason'])
+        self.assertIn('corrections', entries[old]['reason'])
+        self.assertIn('Coordinate', entries[held]['reason'])
+        one = call('guide', limit=1)
+        self.assertEqual(one['next_offset'], 1)
+        self.assertEqual(one['omitted'], one['total'] - 1)
+        self.assertEqual(call('guide', offset=one['next_offset'], limit=1)['items'][0], guide['items'][1])
+        for pointer in (support, challenge, failed, cite, material):
+            self.assertEqual(call('detail', record_id=pointer)['id'], pointer)
+        self.assertEqual(call('status'), status)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertNotIn(lease['token'], json.dumps(guide))
+        clock.now = lease['expires']
+        expired = {entry['id']: entry for entry in call('guide')['items']}
+        self.assertEqual(expired[held]['readiness']['state'], 'available')
+        store.pause('guide', actor='operator', reason='Review')
+        stopped = call('guide')
+        self.assertEqual(stopped['reason'], 'mission paused')
+        self.assertTrue(all(item.get('readiness', {}).get('state') != 'available'
+                            for item in stopped['items']))
+
+    def test_native_guide_independent_signals(self):
+        peer, clock, store = self.readiness_profiles()
+        store.create('signals', actor='operator', origin='Synthetic', goal='Compare leads',
+                     acceptance='Inspect observations', steps=50, seconds=600)
+        def call(action, **fields):
+            return self.scoped_result(peer, action=action, mission='signals', **fields)
+        intent = call('append', kind='intent', text='Investigate')
+        def entry():
+            return next(item for item in call('guide')['items'] if item['id'] == intent)
+        initial = entry()
+        clock.now += 30
+        self.assertEqual(entry(), initial)  # Passage of time alone is not a verdict.
+        positive = call('append', kind='evidence', text='Support', refs=[intent], polarity='positive')
+        supported = entry()
+        self.assertIn('positive', supported['reason'])
+        self.assertIn(positive, supported['pointers'])
+        negative = call('append', kind='evidence', text='One method failed', refs=[intent], polarity='negative')
+        mixed = entry()
+        self.assertIn('positive', mixed['reason'])
+        self.assertIn('negative', mixed['reason'])
+        self.assertIn(negative, mixed['pointers'])
+        citation = call('append', kind='supersession', text='Citation changed only', refs=[intent])
+        corrected = entry()
+        self.assertIn(citation, corrected['pointers'])
+        self.assertIn('scope is not classified', corrected['reason'])
+        self.assertIn('positive', corrected['reason'])
+        material = call('append', kind='supersession', text='Conclusion changed materially', refs=[intent])
+        revised = entry()
+        self.assertIn(material, revised['pointers'])
+        self.assertIn('scope is not classified', revised['reason'])
+        self.assertIn('positive', revised['reason'])
+        self.assertEqual(call('detail', record_id=citation)['text'], 'Citation changed only')
+        self.assertEqual(call('detail', record_id=material)['text'], 'Conclusion changed materially')
+        lease = call('reserve', intent=intent, ttl=10)
+        self.assertEqual(entry()['readiness']['state'], 'held')
+        clock.now = lease['expires']
+        self.assertEqual(entry()['readiness']['state'], 'available')
+
+    def test_native_guide_empty_and_stopped(self):
+        peer, clock, store = self.readiness_profiles()
+        for mission, reason in (('paused', 'mission paused'), ('cancelled', 'mission cancelled'),
+                                ('expired', 'time budget exhausted'), ('exhausted', 'step budget exhausted')):
+            store.create(mission, actor='operator', origin='Synthetic', goal='Inspect evidence',
+                         acceptance='Read safely', steps=1 if mission == 'exhausted' else 10, seconds=20)
+            def call(action, **fields):
+                return self.scoped_result(peer, action=action, mission=mission, **fields)
+            self.assertEqual(call('guide')['items'], [])
+            intent = call('append', kind='intent', text='Check this avenue')
+            if mission == 'paused':
+                store.pause(mission, actor='operator', reason='Review')
+            elif mission == 'cancelled':
+                store.cancel(mission, actor='operator', reason='Finished')
+            elif mission == 'expired':
+                clock.now = call('status')['deadline']
+            before = self.path.read_bytes()
+            status = call('status')
+            guide = call('guide')
+            self.assertEqual(guide['reason'], reason)
+            self.assertEqual(guide['items'][0]['id'], intent)
+            self.assertEqual(guide['items'][0]['readiness']['state'], 'unavailable')
+            self.assertEqual(call('status'), status)
+            self.assertEqual(self.path.read_bytes(), before)
+
     def test_native_check_unavailable_store(self):
         from hermes_cli.config import read_user_config_raw, unset_config_value
         from hermes_cli.plugins import save_plugin_setting

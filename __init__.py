@@ -90,7 +90,9 @@ def register(ctx):
             "and see filed attempt counts and linked evidence before reserving. Omit kind to "
             "browse all records or supply one kind to filter. For known IDs, start with detail "
             "to read full records. Page and detail show bounded direct challenge and supersession links. "
-            "Returned intents include readiness on page and in scalar or ordered batch detail."
+            "Returned intents include readiness on page and in scalar or ordered batch detail. "
+            "Use guide for bounded evidence-linked investigation and collaboration openings; "
+            "follow its pointers with detail. It does not assign work or verify conclusions."
         ),
         "parameters": {
             "type": "object",

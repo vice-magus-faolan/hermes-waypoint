@@ -100,6 +100,8 @@ Check that Waypoint is enabled and the binding has your store path and actor lab
 
 ### 4. Append, page and read one exact record
 
+**Untagged development capability:** In a checkout containing the investigation guide, call `mission_knowledge` with `{"action":"guide","mission":"parser-investigation"}` to find linked leads, challenges, negative observations and potential collaborators. Follow each item's `pointers` with `detail`, and use `next_offset` to inspect omitted items. Corrections do not establish a verdict; inspect their text and references. Held work calls for coordination, not duplication. The guide is read-only and does not authorize or assign work. The pinned release below does not yet include this capability.
+
 Open a new Hermes session with the same profile using `hermes -p "$profile"`. Send the lines below to the agent one at a time, starting while the mutation window is open. The sample records a fictional finding. Substitute a sanitized observation for a real investigation.
 
 ```text
