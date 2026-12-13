@@ -19,6 +19,16 @@ UNVERIFIED = "session selection unverified"
 IDENTITY = "missing, conflicting or stale Hermes session identity"
 
 
+class NativeSessionUnavailable(Refused):
+    """Hermes could not answer the session lookup, rather than denying the identity."""
+
+
+def _open_native_reader(home):
+    # Keep the native storage dependency lazy for standalone and legacy profile use.
+    from persistence_assembly import open_persistence_reader
+    return open_persistence_reader(home, patience_s=1)
+
+
 def exact_session(value):
     require(isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,191}", value), IDENTITY)
     return value
@@ -100,8 +110,7 @@ class Sessions:
     def native_session(self, session, *, conversation=None):
         """Resolve the exact profile row, never a prefix, title or parent fallback."""
         try:
-            from persistence_assembly import open_persistence_reader
-            with open_persistence_reader(self.config_path.parent, patience_s=1) as reader:
+            with _open_native_reader(self.config_path.parent) as reader:
                 row = reader.sessions.get(session)
                 if row is None or row.archived:
                     raise Refused(IDENTITY)
@@ -115,8 +124,12 @@ class Sessions:
                         root = reader.lineage.tool_rotation_root(session)
                     require(conversation == root, IDENTITY)
                 return row.started_at
+        except Refused:
+            raise
         except Exception:
-            raise Refused(IDENTITY) from None
+            # Native storage can raise raw I/O/SQLite errors or wrap them in
+            # persistence errors. None establishes that this identity is stale.
+            raise NativeSessionUnavailable("Hermes session storage unavailable") from None
 
     @contextmanager
     def current(self, session):
@@ -209,8 +222,11 @@ class Sessions:
         print(f"Session {receipt.session}; leave reference: {receipt.generation}")
         try:
             self.require_native(receipt)
+        except NativeSessionUnavailable as error:
+            print(f"{error}. Check native session storage for this profile and retry.")
+            return
         except Refused:
-            print("Hermes session is stale or unavailable. Select the intended store in the current session, or leave this selection.")
+            print("Hermes session is stale. Select the intended store in the current session, or leave this selection.")
             return
         try:
             state = receipt.application().store().check(receipt.mission)
