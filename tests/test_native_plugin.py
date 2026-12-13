@@ -5,15 +5,16 @@ WAYPOINT_NATIVE_TEST=1. No context-shaped doubles or core monkeypatches.
 """
 from argparse import ArgumentParser
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, nullcontext, redirect_stdout
+from contextlib import ExitStack, closing, contextmanager, nullcontext, redirect_stdout
 from dataclasses import replace
 import hashlib
+from inspect import getclosurevars
 from io import StringIO
 import json
 import threading
 import os
 from pathlib import Path
-from queue import Queue
+from queue import Empty, Queue
 import shutil
 import sqlite3
 import subprocess
@@ -892,18 +893,24 @@ os._exit(0)
         return store, record
 
     def session_mode(self):
-        from hermes_cli.plugins import save_plugin_setting
+        from hermes_cli.plugins import get_plugin_manager, save_plugin_setting
         save_plugin_setting('hermes-waypoint', ('participation',), 'session')
         persistence = self.open_session_store()
-        self.manager.discover_and_load()
+        # CLI discovery and the executor's lazy hook delivery both use this
+        # profile's cached manager. A second manager can replace the scoped
+        # tool entry while leaving the first manager's CLI closure intact.
+        self.session_manager = get_plugin_manager()
+        self.assertEqual(self.session_manager.scope_key, str(self.home))
+        self.addCleanup(self.session_manager.unload)
+        self.session_manager.discover_and_load()
         self.assertIsNotNone(self.registry.get_entry('mission_knowledge', scope=str(self.home)),
-                             self.manager.list_plugins())
+                             self.session_manager.list_plugins())
         return persistence
 
     def session_command(self, *argv):
         # Exercise the discovered parser and handler without a subprocess startup race.
         from agent.runtime_scope import bind_profile_scope
-        command = self.manager._cli_commands['waypoint']
+        command = self.session_manager._cli_commands['waypoint']
         parser = ArgumentParser(prog='waypoint')
         command['setup_fn'](parser)
         args = parser.parse_args(('session', *argv))
@@ -935,10 +942,21 @@ os._exit(0)
         agent = self.selected_session(persistence, 'waypoint-native-selected', store, 'owner-a')
         return persistence, store, record, agent
 
-    def loaded_waypoint_module(self, name):
-        source = self.home / 'plugins' / 'hermes-waypoint' / f'{name}.py'
-        module, = [m for m in tuple(sys.modules.values()) if getattr(m, '__file__', None) == str(source)]
+    def registered_participation(self):
+        # Bind test hooks to the actual production closures, not a module
+        # found by filename (which does not identify a loaded instance).
+        handler = self.session_manager._cli_commands['waypoint']['handler_fn']
+        sessions = getclosurevars(handler).nonlocals['sessions']
+        entry = self.registry.get_entry('mission_knowledge', scope=str(self.home))
+        route = getclosurevars(entry.handler).nonlocals['route']
+        self.assertIs(getclosurevars(route).nonlocals['sessions'], sessions)
+        module = sys.modules[type(sessions).__module__]
+        self.assertIs(module.Sessions, type(sessions))
+        self.assertIs(vars(module), type(sessions).native_session.__globals__)
         return module
+
+    def registered_store_type(self, participation):
+        return participation.selected_store.__globals__['Store']
 
     def session_receipt(self, agent):
         digest = hashlib.sha256(agent.session_id.encode()).hexdigest()
@@ -954,12 +972,24 @@ os._exit(0)
         self.assertTrue(reply.get('ok'), reply)
         self.assertEqual((reply['result']['id'], reply['result']['text']), (record, text))
 
-    def assert_session_denied(self, agent, record, *, error, **context):
-        for action, params in (('detail', dict(record_id=record)),
-                               ('append', dict(kind='evidence', text='must not be saved'))):
+    def assert_session_denied(self, agent, record, *, error, lookup=None, **context):
+        requests: tuple[tuple[str, dict[str, Any]], ...] = (
+            ('detail', dict(record_id=record)),
+            ('append', dict(kind='evidence', text='must not be saved')),
+        )
+        for action, params in requests:
             with self.subTest(action=action):
-                self.assertEqual(self.session_dispatch(agent, action, **context, **params),
-                                 dict(ok=False, error=error))
+                with self.expect_profile_lookup(lookup):
+                    reply = self.session_dispatch(agent, action, **context, **params)
+                self.assertEqual(reply, dict(ok=False, error=error))
+
+    @contextmanager
+    def expect_profile_lookup(self, lookup):
+        if lookup is not None:
+            lookup.reset_mock()
+        yield
+        if lookup is not None:
+            lookup.assert_called_once_with(self.home)
 
     def test_session_refuses_plugin_fork_with_parent_identity(self):
         from agent.plugin_session_fork import _TURN_ORIGIN
@@ -1013,31 +1043,31 @@ os._exit(0)
         persistence, store, record, agent = self.selected_session_fixture()
         sid = agent.session_id
         selection = self.selection_args(agent, store.path, 'owner-a')
-        self.assert_session_detail(agent, record)
-        normal = self.session_command_output('continue', sid)
-        reference = normal.splitlines()[0]
-        self.assertIn('leave reference: ', reference)
-        self.assertIn('Mission check:', normal)
-        self.assertIn(record, self.session_command_output('invite', sid, record))
-        before = self.selection_snapshot()
+        generation = json.loads(self.session_receipt(agent).read_bytes())['generation']
+        reference = f'Session {sid}; leave reference: {generation}'
+        participation = self.registered_participation()
+        mission_store = self.registered_store_type(participation)
+        with patch.object(mission_store, '_db', autospec=True, side_effect=mission_store._db) as mission_access:
+            # Calibrate the same tripwire with healthy requests on both routes.
+            self.assert_session_detail(agent, record)
+            mission_access.assert_called()
+            mission_access.reset_mock()
+            normal = self.session_command_output('continue', sid)
+            mission_access.assert_called()
+            self.assertEqual(normal.splitlines()[0], reference)
+            self.assertIn('Mission check:', normal)
+            self.assertIn(record, self.session_command_output('invite', sid, record))
+            before = self.selection_snapshot()
 
-        participation = self.loaded_waypoint_module('participation')
-        mission_store = self.loaded_waypoint_module('board_store').Store
-        unavailable = 'Hermes session storage unavailable'
-        for failure in (OSError, sqlite3.OperationalError):
-            with self.subTest(failure=failure.__name__), patch.object(
-                participation, '_open_native_reader', side_effect=failure('/private/state.db diagnostic')
-            ), patch.object(mission_store, '_db', autospec=True, side_effect=mission_store._db) as mission_access:
-                self.assert_session_denied(agent, record, error=unavailable)
-                self.assertEqual(self.session_command_output('continue', sid).splitlines(), [
-                    reference, f'{unavailable}. Check native session storage for this profile and retry.',
-                ])
-                for command in (selection, (*selection, '--confirm'), ('invite', sid, record)):
-                    self.assert_session_command_denied(*command, error=unavailable)
-                mission_access.assert_not_called()
-                self.assertEqual(self.selection_snapshot(), before)
+            for failure in (OSError, sqlite3.OperationalError):
+                with self.subTest(failure=failure.__name__):
+                    mission_access.reset_mock()
+                    self.assert_session_outage(participation, failure, agent, record, selection, reference)
+                    mission_access.assert_not_called()
+                    self.assertEqual(self.selection_snapshot(), before)
 
         self.assert_session_detail(agent, record)
+        self.assertEqual(self.session_command_output('continue', sid), normal)
         persistence.sessions.set_archived(sid, True, notify=False)
         self.assertTrue(persistence.sessions.get(sid).archived)
         identity = 'missing, conflicting or stale Hermes session identity'
@@ -1049,12 +1079,36 @@ os._exit(0)
         ])
         self.assertEqual(self.selection_snapshot(), before)
 
-    def session_contention(self, receipt, *, holder, pause_at, contender):
+    def assert_session_outage(self, participation, failure, agent, record, selection, reference):
+        sid = agent.session_id
+        unavailable = 'Hermes session storage unavailable'
+        with patch.object(participation, '_open_native_reader',
+                          side_effect=failure('/private/state.db diagnostic')) as lookup:
+            self.assert_session_denied(agent, record, error=unavailable, lookup=lookup)
+            with self.expect_profile_lookup(lookup):
+                continued = self.session_command_output('continue', sid)
+            self.assertEqual(continued.splitlines(), [
+                reference, f'{unavailable}. Check native session storage for this profile and retry.',
+            ])
+            for command in (selection, (*selection, '--confirm'), ('invite', sid, record)):
+                with self.subTest(command=command[0], confirm='--confirm' in command), self.expect_profile_lookup(lookup):
+                    self.assert_session_command_denied(*command, error=unavailable)
+
+    def assert_contender_waiting(self, observed, contender):
+        try:
+            event = observed.get(timeout=10)
+        except Empty:
+            self.fail('contender neither reached the lock witness nor finished')
+        if event == 'finished' or contender.done():
+            # Surface an original assertion/exception, not a witness timeout.
+            self.fail(f'contender returned before holder release: {contender.result(timeout=0)!r}')
+        self.assertEqual(event, 'contended')
+
+    def session_contention(self, participation, receipt, *, holder, pause_at, contender):
         import fcntl
-        participation = self.loaded_waypoint_module('participation')
         receipt_lock = participation.receipt_lock
         entered, release = threading.Event(), threading.Event()
-        blocked = Queue()
+        observed = Queue()
         target, name = pause_at
         work = getattr(target, name)
 
@@ -1064,28 +1118,30 @@ os._exit(0)
                 raise AssertionError('test did not release the admitted operation')
             return work(*args, **kwargs)
 
+        @contextmanager
         def witness(path, *, exclusive=True, create=False):
             self.assertEqual(path, receipt)
+            self.assertIs(exclusive, True, 'contender must request the exclusive receipt lock')
             # Independent open file description. A nonblocking kernel refusal
             # is positive evidence of contention, not an elapsed-time guess.
-            mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
             with path.with_suffix('.lock').open('rb') as fd:
-                try:
-                    fcntl.flock(fd, mode | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    blocked.put(True)
-                else:
-                    blocked.put(False)
-            return receipt_lock(path, exclusive=exclusive, create=create)
+                with self.assertRaises(BlockingIOError, msg='exclusive lock acquired while holder was paused'):
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            observed.put('contended')
+            with receipt_lock(path, exclusive=exclusive, create=create):
+                self.assertTrue(release.is_set(), 'production lock acquired before holder release')
+                yield
 
-        with ThreadPoolExecutor(max_workers=2) as pool, patch.object(target, name, pause):
+        with patch.object(target, name, pause), ExitStack() as hooks, ThreadPoolExecutor(max_workers=2) as pool:
             first = pool.submit(holder)
             try:
                 self.assertTrue(entered.wait(10), 'holder did not reach the admitted operation')
-                with patch.object(participation, 'receipt_lock', witness):
-                    second = pool.submit(contender)
-                    self.assertTrue(blocked.get(timeout=10), 'contender acquired the lock before holder release')
-                    self.assertFalse(second.done(), 'contender finished while the holder was paused')
+                before = self.selection_snapshot()
+                hooks.enter_context(patch.object(participation, 'receipt_lock', witness))
+                second = pool.submit(contender)
+                second.add_done_callback(lambda _: observed.put('finished'))
+                self.assert_contender_waiting(observed, second)
+                self.assertEqual(self.selection_snapshot(), before, 'selection or store changed while holder was paused')
             finally:
                 release.set()
             return first.result(timeout=10), second.result(timeout=10)
@@ -1111,8 +1167,8 @@ os._exit(0)
 
         # First has read the empty selection and validated its candidate, but
         # has not published yet. The second must contend within that interval.
-        sessions = self.loaded_waypoint_module('participation').Sessions
-        winner, conflict = self.session_contention(receipt, pause_at=(sessions, 'publish'),
+        participation = self.registered_participation()
+        winner, conflict = self.session_contention(participation, receipt, pause_at=(participation.Sessions, 'publish'),
             holder=lambda: self.session_command(*first, '--confirm'), contender=confirm_second)
         self.assertIsNone(winner)
         self.assertEqual(conflict, 'different selection saved for this session')
@@ -1137,8 +1193,9 @@ os._exit(0)
             return self.session_dispatch(agent, 'append', kind='evidence', text='admitted before leave')
 
         # Pause in the real store operation, after dispatch has admitted the call.
-        loaded_store = self.loaded_waypoint_module('board_store').Store
-        appended, left = self.session_contention(receipt, pause_at=(loaded_store, 'append'), holder=append,
+        participation = self.registered_participation()
+        loaded_store = self.registered_store_type(participation)
+        appended, left = self.session_contention(participation, receipt, pause_at=(loaded_store, 'append'), holder=append,
             contender=lambda: self.session_command('leave', agent.session_id, generation))
         self.assertIsNone(left)
         self.assertTrue(appended.get('ok'), appended)
