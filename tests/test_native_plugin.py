@@ -845,10 +845,12 @@ os._exit(0)
         operator('continue', success=False)
 
     def test_one_native_registration_serves_independent_sessions(self):
+        from agent.prompt_cache_scope import conversation_id
         from agent.runtime_scope import bind_profile_scope
         from agent.tool_executor import _resolve_sequential_dispatch, _ToolCallRef
         from hermes_cli.plugins import save_plugin_setting
-        from hermes_state import SessionDB
+        from persistence.conversation.sessions import NewSession
+        from persistence_assembly import open_persistence, profile_scope
         from run_agent import AIAgent
         from board_store import Store
 
@@ -893,15 +895,16 @@ os._exit(0)
         config = self.home / 'config.yaml'
         original_config = config.read_bytes()
 
-        db = SessionDB(self.home / 'state.db')
-        self.addCleanup(db.close)
+        persistence = open_persistence(profile_scope(home=self.home))
+        self.addCleanup(persistence.close)
 
         def executor(sid, *, create=True, **metadata) -> Any:
             if create:
-                db.create_session(sid, 'cli', **metadata)
-            # Real native local session row and AIAgent dispatch, without model/client initialization.
+                persistence.sessions.create(NewSession(session_id=sid, source='cli', **metadata))
+            # Mirror native constructor wiring so dispatch resolves lineage without a model client.
             agent = AIAgent.__new__(AIAgent)
-            agent.session_id, agent._session_db = sid, db
+            agent.session_id = sid
+            agent._session_db = agent.persistence = persistence
             agent.valid_tool_names = {'mission_knowledge'}
             agent.quiet_mode = False
             return agent
@@ -986,14 +989,14 @@ os._exit(0)
             self.assertEqual((status['records'], status['steps_used'], status['grants']), (2, 2, 1))
             self.assertEqual({row['id'] for row in store.page('shared')['records']}, {seed, added})
 
-        db.end_session(a.session_id, 'agent_close')
+        persistence.sessions.end(a.session_id, 'agent_close')
         refuse(a, 'status', reason='session identity')
         first.pause('shared', actor='owner-a', reason='fixture interruption')
         paused = first.status('shared')
         continuation = operator('session', 'continue', a.session_id)
         self.assertIn('mission paused', continuation)
         generation = continuation.split('leave reference: ', 1)[1].splitlines()[0]
-        db.reopen_session(a.session_id)
+        persistence.sessions.reopen(a.session_id)
         a = executor(a.session_id, create=False)
         self.assertEqual(result(a, 'detail', record_id=addition_a)['text'], 'A contribution')
         refuse(a, 'append', kind='evidence', text='paused', reason='mission paused')
@@ -1017,7 +1020,7 @@ os._exit(0)
         self.assertEqual(result(rejoin, 'detail', record_id=seed_b)['text'], 'owner-b seed')
 
         # Model native compression's persisted parent/child relationship, without a model turn.
-        db.end_session(rejoin.session_id, 'compression')
+        persistence.sessions.end(rejoin.session_id, 'compression')
         rotated = executor('waypoint-native-rotated', parent_session_id=rejoin.session_id)
         refuse(rejoin, 'status', reason='session identity')
         refuse(rotated, 'check', reason='no Waypoint selection')
@@ -1027,6 +1030,8 @@ os._exit(0)
         operator('session', 'adopt', rotated.session_id, '--guided', '--confirm')
         operator('session', 'leave', rejoin.session_id, previous_reference)
         self.assertEqual(result(rotated, 'detail', record_id=seed_b)['text'], 'owner-b seed')
+        self.assertEqual((rotated.session_id, conversation_id(rotated)),
+                         ('waypoint-native-rotated', rejoin.session_id))
 
         contested = executor('waypoint-native-contested')
         candidates = ((self.path, 'owner-a'), (alternate, 'peer-b'))
