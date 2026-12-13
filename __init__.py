@@ -22,64 +22,129 @@ def _literal_adaptive_binding(value):
     return True
 
 
-def register(ctx):
-    from .guided import Guided, capture_config_path, register_cli, saved_binding
+def _check_mission(params):
+    from .board_store import Refused, valid_name
 
-    # Registration captures one profile; operator commands independently verify it.
-    config_path, plugin_id = capture_config_path(), ctx.plugin_id
-    binding = ctx.get_config("binding", {})
-    guided = Guided(config_path, plugin_id, binding)
-    register_cli(ctx, guided)
+    if set(params) != {"action", "mission"}:
+        raise Refused("invalid mission check request")
+    try:
+        return valid_name(params["mission"])
+    except Refused:
+        raise Refused("invalid mission check request") from None
+
+
+def _check_store(app, mission):
+    try:
+        store = app.store()
+    except (ValueError, OSError, RuntimeError):
+        return {"state": "store unavailable"}
+    return store.check(mission)
+
+
+def _is_check(params):
+    return isinstance(params, dict) and params.get("action") == "check"
+
+
+def _run(app, params):
+    if _is_check(params):
+        return _check_store(app, _check_mission(params))
+    return app.handle(params)
+
+
+def _manual_run(app, captured, saved, params):
+    if not _is_check(params):
+        return app.handle(params)
+    mission = _check_mission(params)
+    if not _literal_adaptive_binding(saved):
+        return {"state": "binding unverified"}
+    if saved != captured:
+        return {"state": "binding mismatch"}
+    return _check_store(app, mission)
+
+
+def _legacy_route(guided_state, binding):
+    from .board_store import Refused, require
+    from .guided import read_settings
+
     if not isinstance(binding, dict) or set(binding) - {"mode", "store", "actor"}:
         raise ValueError("invalid Waypoint binding: expected mode, store and actor")
-    receipt = guided.discover() if not binding else None
+    receipt = guided_state.discover() if not binding else None
     if receipt:
         binding = dict(mode="adaptive", store=receipt.store, actor=receipt.actor)
     mode = binding.get("mode", "direct")
     if mode not in {"direct", "managed", "adaptive"}:
         raise ValueError("unknown Waypoint mode")
     if mode != "adaptive":
-        return
+        return None
     path = binding.get("store")
     if not isinstance(path, str) or not Path(path).is_absolute():
         raise ValueError("Waypoint binding.store must be an absolute dedicated store path")
-    from .board_store import MAX_DETAIL_IDS, Refused, valid_name
-    from .mission import ACTIONS, Application
+    from .mission import Application
 
     captured = dict(mode="adaptive", store=path, actor=binding.get("actor"))
     selection = receipt.selection if receipt else None
     anchor = (selection.mission, selection.record) if selection else None
-    app = Application(mode="adaptive", store_path=path, actor=captured["actor"],
-                      invitation_anchor=anchor)
+    app = Application(mode="adaptive", store_path=path, actor=captured["actor"], invitation_anchor=anchor)
     if not receipt:
         app.store()  # validate native binding only; no connection/initialization
 
-    def check(params):
-        if set(params) != {"action", "mission"}:
-            raise Refused("invalid mission check request")
+    def route(params, **_):
         try:
-            mission = valid_name(params["mission"])
+            settings = read_settings(guided_state.config_path, guided_state.plugin_id)
         except Refused:
-            raise Refused("invalid mission check request") from None
+            settings = {}
+        require(settings.get("participation") != "session", "stale Waypoint profile registration")
+        if selection is None:
+            return _manual_run(app, captured, settings.get("binding", {}), params)
+        if guided_state.discover() != receipt:
+            state = "guided registration stale or unverified"
+            if _is_check(params):
+                return {"state": state}
+            raise Refused(state)
+        require(isinstance(params, dict) and params.get("mission") == selection.mission,
+                "guided mission mismatch")
+        return _run(app, params)
 
-        if not receipt:
-            saved = saved_binding(config_path, plugin_id)
-            if not _literal_adaptive_binding(saved):
-                return {"state": "binding unverified"}
-            if saved != captured:
-                return {"state": "binding mismatch"}
-        try:
-            store = app.store()
-        except (ValueError, OSError, RuntimeError):
-            return {"state": "store unavailable"}
-        return store.check(mission)
+    return route, selection.mission if selection else None
 
+
+def register(ctx):
+    from .guided import Guided, capture_config_path, register_cli
+    from .participation import Sessions
+
+    binding = ctx.get_config("binding", {})
+    guided = Guided(capture_config_path(), ctx.plugin_id, binding)
+    sessions = Sessions(guided)
+    mode = ctx.get_config("participation", "profile")
+    register_cli(ctx, guided, sessions, mode)
+    if mode == "session":
+        def route(params, **context):
+            return sessions.dispatch(params, run=_run, **context)
+
+        _register_tool(ctx, route, session_mode=True)
+    elif mode == "profile":
+        legacy = _legacy_route(guided, binding)
+        if legacy is not None:
+            route, invited_mission = legacy
+            _register_tool(ctx, route, invited_mission=invited_mission)
+    else:
+        raise ValueError("unknown Waypoint participation mode")
+
+
+def _register_tool(ctx, route, *, session_mode=False, invited_mission=None):
+    from .board_store import MAX_DETAIL_IDS
+    from .mission import ACTIONS
+
+    scope_description = (
+        "Only this Hermes session's operator-selected mission is available; ask the operator for its exact ID. "
+        if session_mode else ""
+    )
     schema = {
         "name": "mission_knowledge",
         "description": (
             "Record sanitized mission knowledge and read relevant records before contributing. "
-            "Use check with an exact mission ID to compare this registration with the saved binding "
-            "and see mission readability and mutation readiness without returning mission contents. "
+            f"{scope_description}Use check with an exact mission ID to see mission readability and "
+            "mutation readiness without returning mission contents. "
             "Evidence is recorded, not verified, and grants no task or workspace authority. "
             'Append example: {"action":"append","mission":"parser-investigation","kind":"evidence",'
             '"text":"The parse failed without cache. Log: https://example.invalid/parser-log"} '
@@ -117,21 +182,12 @@ def register(ctx):
         },
     }
 
-    invited_mission = selection.mission if selection else None
     if invited_mission:
         schema["parameters"]["properties"]["mission"]["enum"] = [invited_mission]
 
-    def handle(params, **kwargs):
-        is_check = isinstance(params, dict) and params.get("action") == "check"
+    def handle(params, *, session_id=None, conversation_id=None, turn_origin=None, **_):
         try:
-            if receipt and guided.discover() != receipt:
-                state = "guided registration stale or unverified"
-                if is_check:
-                    return json.dumps({"ok": True, "result": {"state": state}})
-                raise Refused(state)
-            if receipt and (not isinstance(params, dict) or params.get("mission") != invited_mission):
-                raise Refused("guided mission mismatch")
-            result = check(params) if is_check else app.handle(params)
+            result = route(params, session_id=session_id, conversation_id=conversation_id, turn_origin=turn_origin)
             return json.dumps({"ok": True, "result": result}, ensure_ascii=False)
         except (ValueError, TypeError) as error:
             return json.dumps({"ok": False, "error": str(error)})

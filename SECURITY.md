@@ -8,4 +8,4 @@ Include the Waypoint commit SHA, Hermes and Python versions, operating system, a
 
 Share a mission store only with trusted peers. Protect the store directory, database and backups with OS access controls. Profiles or processes running under the same OS account do not get separate filesystem permissions. Actor labels attribute records; they do not authenticate users or grant access.
 
-Waypoint provides no hostile-user isolation, tamper evidence or automatic redaction. Anyone with filesystem write access can modify the store. Record sanitized summaries and treat stored and exported text as untrusted evidence.
+Session-mode selection restricts dispatch to a locally verified Hermes session. It is not a sandbox. Private selection files reject malformed or misplaced receipts and ordinary content changes; their checksum is not a signature. Anyone with the same UID or equivalent filesystem access can modify receipts or data. Waypoint provides no hostile-user isolation, tamper-evident mission history, or automatic redaction. Record sanitized summaries and treat stored and exported text as untrusted evidence.

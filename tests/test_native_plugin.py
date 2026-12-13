@@ -4,6 +4,7 @@ Run through `hermes --run-module unittest discover -s tests -v` with
 WAYPOINT_NATIVE_TEST=1. No context-shaped doubles or core monkeypatches.
 """
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import threading
 import os
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
+from typing import Any
 import unittest
 from unittest.mock import patch
 
@@ -50,7 +52,7 @@ class NativePluginTests(unittest.TestCase):
         plugin.mkdir(parents=True)
         # Copy only declared product inputs, never ignored files, caches,
         # credentials or the retained recovery helpers from the checkout.
-        for name in ('__init__.py', 'plugin.yaml', 'mission.py', 'board_store.py', 'guided.py'):
+        for name in ('__init__.py', 'plugin.yaml', 'mission.py', 'board_store.py', 'guided.py', 'participation.py'):
             shutil.copyfile(ROOT / name, plugin / name)
         shutil.copytree(ROOT / 'skills', plugin / 'skills')
         selected = '[hermes-waypoint]' if enabled else '[]'
@@ -842,6 +844,222 @@ os._exit(0)
         self.assertIsNone(self.registry.get_entry('mission_knowledge', scope=str(home)))
         operator('continue', success=False)
 
+    def test_one_native_registration_serves_independent_sessions(self):
+        from agent.prompt_cache_scope import conversation_id
+        from agent.runtime_scope import bind_profile_scope
+        from agent.tool_executor import _resolve_sequential_dispatch, _ToolCallRef
+        from hermes_cli.plugins import save_plugin_setting
+        from persistence.conversation.sessions import NewSession
+        from persistence_assembly import open_persistence, profile_scope
+        from run_agent import AIAgent
+        from board_store import Store
+
+        def invoke_operator(*args):
+            env = dict(os.environ, HOME=str(self.root), HERMES_HOME=str(self.home),
+                       TMPDIR=str(self.root), PYTHONDONTWRITEBYTECODE='1')
+            response = subprocess.run([sys.executable, '-m', 'hermes_cli.main', 'waypoint', *args],
+                                      env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+            return response.returncode, response.stdout + response.stderr
+
+        def operator(*args, success=True):
+            code, output = invoke_operator(*args)
+            self.assertEqual(code == 0, success, output)
+            return output
+
+        def make_store(path, owner):
+            store = Store.initialize(path)
+            store.create('shared', actor=owner, origin='fixture', goal='retain evidence',
+                         acceptance='check exact record', seconds=1800)
+            record = store.append('shared', actor=owner, kind='evidence', text=f'{owner} seed')
+            return store, record
+
+        alternate = self.root / 'independent' / self.path.name
+        alternate.parent.mkdir()
+        first, seed_a = make_store(self.path, 'owner-a')
+        second, seed_b = make_store(alternate, 'owner-b')
+        first.create('sibling', actor='owner-a', origin='fixture', goal='other mission', acceptance='isolated')
+        sibling = first.append('sibling', actor='owner-a', kind='evidence', text='sibling seed')
+        token_b = f'wp1.shared.{seed_b}.{hashlib.sha256(os.fsencode(alternate.resolve())).hexdigest()}'
+        destination = ('--store', str(alternate), '--actor', 'peer-b')
+        operator('join', token_b, *destination, '--confirm')  # retained pre-session receipt
+        legacy = self.home / 'waypoint-participation.json'
+        original_receipt = legacy.read_bytes()
+        save_plugin_setting('hermes-waypoint', ('binding',),
+                            dict(mode='adaptive', store=str(self.path), actor='owner-a'))
+        self.manager.discover_and_load()
+        self.assertTrue(self.call(action='status', mission='shared')['ok'])
+        save_plugin_setting('hermes-waypoint', ('participation',), 'session')
+        stale_profile = self.call(action='detail', mission='shared', record_id=seed_a)
+        self.assertEqual(stale_profile, dict(ok=False, error='stale Waypoint profile registration'))
+        self.manager.unload()
+        config = self.home / 'config.yaml'
+        original_config = config.read_bytes()
+
+        persistence = open_persistence(profile_scope(home=self.home))
+        self.addCleanup(persistence.close)
+
+        def executor(sid, *, create=True, **metadata) -> Any:
+            if create:
+                persistence.sessions.create(NewSession(session_id=sid, source='cli', **metadata))
+            # Mirror native constructor wiring so dispatch resolves lineage without a model client.
+            agent = AIAgent.__new__(AIAgent)
+            agent.session_id = sid
+            agent._session_db = agent.persistence = persistence
+            agent.valid_tool_names = {'mission_knowledge'}
+            agent.quiet_mode = False
+            return agent
+
+        a, b, ordinary = (executor(f'waypoint-native-{label}') for label in ('a', 'b', 'ordinary'))
+        self.manager.discover_and_load()
+        entry = self.registry.get_entry('mission_knowledge', scope=str(self.home))
+        self.assertIsNotNone(entry, self.manager.list_plugins())
+        definitions = self.registry.get_definitions({'mission_knowledge'})
+        props = definitions[0]['function']['parameters']['properties']
+        self.assertEqual(props['mission'], {'type': 'string'})
+        self.assertTrue({'session_id', 'conversation_id', 'actor', 'store'}.isdisjoint(props))
+
+        def dispatch(agent, action, *, mission='shared', sequential=False, **args):
+            request = dict(action=action, mission=mission, **args)
+            with bind_profile_scope(self.home, hydrate_secrets=False):
+                if sequential:
+                    ref = _ToolCallRef('mission_knowledge', request, 'not-a-session-id', 'fixture-call', [])
+                    reply = _resolve_sequential_dispatch(agent, ref, []).execute(request)
+                else:
+                    reply = agent._invoke_tool('mission_knowledge', request, 'not-a-session-id')
+            return json.loads(reply)
+
+        def result(agent, action, **args):
+            reply = dispatch(agent, action, **args)
+            self.assertTrue(reply.get('ok'), reply)
+            return reply['result']
+
+        def refuse(agent, action, *, reason, **args):
+            reply = dispatch(agent, action, **args)
+            self.assertFalse(reply.get('ok'), reply)
+            self.assertIn(reason, reply['error'])
+            self.assertNotIn('result', reply)
+
+        self.assertIn('Preview', operator('session', 'adopt', a.session_id, '--mission', 'shared'))
+        self.assertIn('session identity', operator('session', 'adopt', 'unknown-native-id', '--mission',
+                                                   'shared', success=False))
+        self.assertEqual(list(self.home.glob('waypoint-session-*')), [])
+        operator('session', 'adopt', a.session_id, '--mission', 'shared', '--confirm')
+        operator('session', 'join', b.session_id, token_b, *destination, '--confirm')
+        self.assertIn(seed_a, operator('session', 'invite', a.session_id, seed_a))
+        self.assertIn('different selection saved', operator('session', 'join', a.session_id, token_b,
+                                                            *destination, '--confirm', success=False))
+        self.assertEqual(result(a, 'detail', record_id=seed_a, sequential=True)['text'], 'owner-a seed')
+        self.assertEqual(result(b, 'detail', record_id=seed_b)['text'], 'owner-b seed')
+        snapshot = sorted(self.home.glob('waypoint-session-*'))
+        refuse(ordinary, 'check', reason='no Waypoint selection')
+        refuse(ordinary, 'append', kind='evidence', text='must not enroll', reason='no Waypoint selection')
+        self.assertEqual(sorted(self.home.glob('waypoint-session-*')), snapshot)
+        refuse(a, 'detail', mission='sibling', record_id=sibling, reason='session mission mismatch')
+        refuse(a, 'detail', record_id=seed_b, reason='unknown or cross-mission reference')
+        self.assertFalse(self.call(action='check', mission='shared').get('ok'))  # no agent metadata
+        a._inherited_conversation_id = b.session_id  # Hermes sets this on delegated/forked agents
+        refuse(a, 'check', reason='session identity')
+        del a._inherited_conversation_id
+
+        receipt = self.home / f'waypoint-session-{hashlib.sha256(a.session_id.encode()).hexdigest()}.json'
+        original = receipt.read_bytes()
+        edited = json.loads(original)
+        edited['actor'] = 'not-the-selected-actor'
+        receipt.write_text(json.dumps(edited))
+        refuse(a, 'append', kind='evidence', text='edited receipt', reason='selection unverified')
+        receipt.write_bytes(original)
+
+        # Leave the selected path intact but replace its SQLite file with the same-slug B store.
+        original_store = self.path.with_suffix('.fixture-original')
+        self.path.rename(original_store)
+        try:
+            shutil.copyfile(alternate, self.path)
+            refuse(a, 'check', reason='selected store changed')
+            refuse(a, 'append', kind='evidence', text='replacement', reason='selected store changed')
+            self.assertEqual(self.path.read_bytes(), alternate.read_bytes())
+        finally:
+            original_store.replace(self.path)
+
+        addition_a = result(a, 'append', kind='evidence', text='A contribution')
+        addition_b = result(b, 'append', kind='evidence', text='B contribution', sequential=True)
+        self.assertEqual((result(a, 'detail', record_id=addition_a)['author'],
+                          result(b, 'detail', record_id=addition_b)['author']), ('owner-a', 'peer-b'))
+        for store, seed, added in ((first, seed_a, addition_a), (second, seed_b, addition_b)):
+            status = store.status('shared')
+            self.assertEqual((status['records'], status['steps_used'], status['grants']), (2, 2, 1))
+            self.assertEqual({row['id'] for row in store.page('shared')['records']}, {seed, added})
+
+        persistence.sessions.end(a.session_id, 'agent_close')
+        refuse(a, 'status', reason='session identity')
+        first.pause('shared', actor='owner-a', reason='fixture interruption')
+        paused = first.status('shared')
+        continuation = operator('session', 'continue', a.session_id)
+        self.assertIn('mission paused', continuation)
+        generation = continuation.split('leave reference: ', 1)[1].splitlines()[0]
+        persistence.sessions.reopen(a.session_id)
+        a = executor(a.session_id, create=False)
+        self.assertEqual(result(a, 'detail', record_id=addition_a)['text'], 'A contribution')
+        refuse(a, 'append', kind='evidence', text='paused', reason='mission paused')
+        operator('session', 'leave', b.session_id, generation, success=False)
+        operator('session', 'leave', a.session_id, generation)
+        refuse(a, 'export', reason='selection retired')
+        operator('session', 'adopt', a.session_id, '--mission', 'shared', '--confirm', success=False)
+        self.assertEqual(first.status('shared'), paused)
+
+        self.assertEqual(result(b, 'detail', record_id=addition_b)['text'], 'B contribution')
+        after_leave = result(b, 'append', kind='evidence', text='B after A left')
+        self.assertEqual(second.detail('shared', after_leave)['text'], 'B after A left')
+        self.assertEqual(second.status('shared')['steps_used'], 3)
+        self.assertEqual(second.status('shared')['records'], 3)
+
+        rejoin = executor('waypoint-native-resumed')
+        operator('session', 'adopt', rejoin.session_id, '--guided', '--confirm')
+        adopted = operator('session', 'continue', rejoin.session_id)
+        self.assertIn(seed_b, adopted)
+        operator('session', 'leave', rejoin.session_id, generation, success=False)
+        self.assertEqual(result(rejoin, 'detail', record_id=seed_b)['text'], 'owner-b seed')
+
+        # Model native compression's persisted parent/child relationship, without a model turn.
+        persistence.sessions.end(rejoin.session_id, 'compression')
+        rotated = executor('waypoint-native-rotated', parent_session_id=rejoin.session_id)
+        refuse(rejoin, 'status', reason='session identity')
+        refuse(rotated, 'check', reason='no Waypoint selection')
+        stale = operator('session', 'continue', rejoin.session_id)
+        self.assertIn('session is stale', stale)
+        previous_reference = stale.split('leave reference: ', 1)[1].splitlines()[0]
+        operator('session', 'adopt', rotated.session_id, '--guided', '--confirm')
+        operator('session', 'leave', rejoin.session_id, previous_reference)
+        self.assertEqual(result(rotated, 'detail', record_id=seed_b)['text'], 'owner-b seed')
+        self.assertEqual((rotated.session_id, conversation_id(rotated)),
+                         ('waypoint-native-rotated', rejoin.session_id))
+
+        contested = executor('waypoint-native-contested')
+        candidates = ((self.path, 'owner-a'), (alternate, 'peer-b'))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            pending = [pool.submit(invoke_operator, 'session', 'select', contested.session_id, 'shared',
+                                   '--store', str(path), '--actor', actor, '--confirm')
+                       for path, actor in candidates]
+            outcomes = [future.result(timeout=35) for future in pending]
+        self.assertEqual([code == 0 for code, _ in outcomes].count(True), 1, outcomes)
+        winner, = [index for index, (code, _) in enumerate(outcomes) if code == 0]
+        self.assertIn('different selection saved', outcomes[1 - winner][1])
+        seed = (seed_a, seed_b)[winner]
+        self.assertEqual(result(contested, 'detail', record_id=seed)['id'], seed)
+
+        # Push only the loaded Waypoint clock past B's persisted deadline.
+        store_source = self.home / 'plugins' / 'hermes-waypoint' / 'board_store.py'
+        loaded_store, = [m for m in tuple(sys.modules.values()) if getattr(m, '__file__', None) == str(store_source)]
+        expired_at = second.status('shared')['deadline'] + 1
+        with patch.object(loaded_store, 'time', SimpleNamespace(time=lambda: expired_at)):
+            self.assertEqual(result(b, 'check'), dict(state='readable', writable=False, reason='time budget exhausted'))
+            self.assertEqual(result(b, 'detail', record_id=addition_b)['text'], 'B contribution')
+            refuse(b, 'append', kind='evidence', text='expired', reason='time budget exhausted')
+        self.assertEqual(second.status('shared')['steps_used'], 3)
+        self.assertEqual(second.status('shared')['grants'], 1)
+        self.assertIs(self.registry.get_entry('mission_knowledge', scope=str(self.home)), entry)
+        self.assertEqual(config.read_bytes(), original_config)
+        self.assertEqual(legacy.read_bytes(), original_receipt)
+
     def test_native_installer_disabled_enable_disable_and_profile_multiplex(self):
         from hermes_cli import plugins_cmd
         from hermes_cli.config import read_user_config_raw, unset_config_value
@@ -860,7 +1078,7 @@ os._exit(0)
         # Exercise the complete declared shipping tree, including native scan
         # of docs/verification inputs, without copying ignored recovery files.
         inputs = (
-            '__init__.py', 'plugin.yaml', 'mission.py', 'board_store.py', 'guided.py',
+            '__init__.py', 'plugin.yaml', 'mission.py', 'board_store.py', 'guided.py', 'participation.py',
             'LICENSE', 'NOTICE.md', 'README.md', 'OPERATIONS.md',
             'SECURITY.md', 'RELEASE-NOTES.md',
             'skills/adaptive-exploration/SKILL.md',

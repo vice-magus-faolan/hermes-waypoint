@@ -8,11 +8,66 @@ Follow the [first-mission quickstart](README.md#first-mission) for pinned instal
 
 Protect the directory and backups using OS access controls. Actor labels are for attribution, not authentication or access control. Only share the store with trusted participants, including any same-UID callers, and read the [trust and timing limits](README.md#limits). Treat stored or exported text as untrusted evidence and submit only sanitized summaries. Use ordinary native permissions for any effects, including access to the operator CLI.
 
-Keep separate `HERMES_HOME` directories, session and board databases, credentials and provider settings for each participant. Leave unrelated profiles unconfigured and disabled. Native registration snapshots one profile's complete binding. Manually bound handlers retain their captured binding when environment or config changes. No hook captures output or injects mission graphs.
+Keep separate `HERMES_HOME` directories, session and board databases, credentials and provider settings for different profiles. Leave unrelated profiles unconfigured and disabled. No hook captures output or injects mission graphs.
 
-`binding.mode` may be `direct`, `managed` or `adaptive`; missing binding defaults to direct. Direct/managed register no tool or bundled skill and touch no domain state. Setting mode does not perform or dispatch work. `ADAPTIVE_STORE` and `ADAPTIVE_PROFILE` remain explicit **standalone CLI** inputs only; CLI mode is its positional argument, independent of `ADAPTIVE_MODE`.
+In legacy profile mode, `binding.mode` may be `direct`, `managed` or `adaptive`. Missing binding defaults to direct except for an existing guided receipt. Direct/managed register no tool or bundled skill and touch no domain state. In session mode, an unselected session can see the generic tool definition, but it has no mission access. `ADAPTIVE_STORE` and `ADAPTIVE_PROFILE` are explicit **standalone CLI** inputs only.
+
+## Participate in parallel sessions (untagged source)
+
+Use this mode when one Hermes profile needs several independent investigations. Each participating session selects one exact mission. Unselected sessions remain ordinary: they inherit neither store, even if the profile has an old manual binding or guided receipt. The public alpha.3 install does not include this mode.
+
+### Set up once and identify the session
+
+Use an authorized installation of the matching untagged source and enable Waypoint in the intended local POSIX profile. Stop calls from the old profile-wide registration before switching. Set this key once:
+
+```sh
+profile=investigator-b
+participation_key=plugins.entries.hermes-waypoint.settings.participation
+hermes -p "$profile" config set "$participation_key" session
+```
+
+Start a fresh local Hermes process after the change. Close old CLI processes; code from before this change cannot fence its captured profile binding. If a gateway serves this profile, its administrator would have to refresh its registration and verify exposure separately; starting a new chat alone is not a registry refresh. Leave the plugin enabled and keep the same registration for subsequent joins and departures.
+
+Identify the intended conversation in **this profile**. Use a distinctive session title in Hermes if needed, then copy its full ID from `hermes -p "$profile" sessions list`. Use the ID rather than the title, a prefix, a chat or thread handle, or a Kanban task ID. A brand-new session must appear in Hermes' native session history before selection. Stop or finish outstanding turns in that session before its first confirmation. These commands do not run a model, bypass tool permissions, or grant filesystem access.
+
+### Select, join and verify
+
+Set `session_id` to that full ID and `store` to the authorized absolute `mission-knowledge.sqlite3` path. For manual selection, use the exact `mission` ID and your existing authorized `actor` label. Run one of the following commands as a preview and repeat it with `--confirm` only after checking the target:
+
+```sh
+# Select a store you already operate or are authorized to use.
+hermes -p "$profile" waypoint session select "$session_id" "$mission" --store "$store" --actor "$actor"
+
+# Or join using the owner's exact invitation.
+hermes -p "$profile" waypoint session join "$session_id" "$token" --store "$store" --actor "$actor"
+```
+
+An owner in session mode can create an invitation using `hermes -p "$profile" waypoint session invite "$session_id" "$record_id"`. Share the token and authorized store path separately. Legacy invitations use the same format and can be joined here. Confirmation cannot replace a different selection in the same session.
+
+If this profile already has a binding or guided receipt, you do not have to clear it. Instead, preview and confirm explicit adoption of the intended mission into its session:
+
+```sh
+# Use the saved literal adaptive store and actor, restricted to this exact mission.
+hermes -p "$profile" waypoint session adopt "$session_id" --mission "$mission"
+
+# Or use the exact existing guided receipt (no ambiguity if a native binding also exists).
+hermes -p "$profile" waypoint session adopt "$session_id" --guided
+```
+
+Adoption does not edit native configuration, remove the original receipt, copy a store, or refresh an allowance. Use a different full session ID for a second investigation. Run `hermes -p "$profile" waypoint session continue "$session_id"` and use the printed `check` in the intended session. Also read an exact known record there with `detail`. Continue checks the saved selection; this in-session read checks the actual serving route. A correct mission name alone does not identify the store.
+
+### Recover, leave or roll back
+
+- After interruption, run `waypoint session continue SESSION_ID` and use Hermes to resume that exact session (for local CLI, `hermes -p "$profile" --resume "$session_id"`). A paused or expired mission remains readable but cannot accept writes. No select, continue, compaction or leave changes its grants, deadline, spent steps or reservation history. Only the authorized owner may [continue the mission itself](#suspend-and-explicitly-resume-the-same-mission).
+- A new session, fork, or physical ID rotated by compaction does not inherit the receipt. Use the current full ID from native session history and explicitly reselect the **same** intended store and mission. `continue` on the old ID still shows the reference needed to leave. If `check` reports unavailable after an interruption, `status` on the authorized original store can recover a hot journal; do not create a replacement. Stop callers before restoring a store. An existing selection refuses a replaced store file even if its mission name matches. After an authorized restore, verify it and select it in a fresh session.
+- To leave, take the leave reference printed by `continue` and run `hermes -p "$profile" waypoint session leave "$session_id" "$leave_reference"`. A mismatching reference does not retire a selection. After leave succeeds, later calls in that session cannot access the old mission or be redirected to a new one. A call already admitted can finish before leave returns; leave does not cancel a running turn. Use a fresh session ID if you want to rejoin. Keep the small retired-session markers; do not edit receipt or lock files to force a rebind. Leave does not affect other sessions, native settings or any mission store.
+- To roll back to the documented legacy behavior, first stop session-mode callers and explicitly leave any selections you do not want to retain. Unset the one participation setting (`hermes -p "$profile" config unset "$participation_key"`) and refresh only the authorized serving runtime. Existing profile bindings and guided receipts were not migrated or deleted. A fresh legacy registration can again expose its profile-wide binding: do not expect isolation in that mode. Remaining session receipts are dormant, not erased; re-enabling session mode can make still-valid selections usable again.
+
+The offline compatibility suite targets unmodified Hermes v0.23.3 and v0.23.6. It exercises the real native agent executor and one file-backed local profile, not a live gateway, model call, hosted profile, or frozen managed worker. Waypoint uses the native physical session ID and verifies its conversation metadata and local persisted session row; missing or conflicting context is rejected, never substituted with a saved profile binding. Tool definitions are shared across the profile and do not reveal the selected mission IDs. Private receipts detect malformed, altered or misplaced content, but same-UID callers with access to the profile and stores remain trusted. See [Security](SECURITY.md#trust-model).
 
 ## Guided participation in a fresh local session
+
+These are the legacy profile-mode commands, including for releases without session participation. In session mode, use `waypoint session` instead.
 
 Install and enable Waypoint separately with native Hermes in each authorized profile. The owner's profile needs a literal saved adaptive binding whose actor owns the mission. The recipient needs an enabled profile with an unset or empty binding. Existing direct, managed, and adaptive settings take precedence over a guided selection.
 
