@@ -387,6 +387,86 @@ class Store:
             return {"state": "readable", "writable": False, "reason": reason}
         return {"state": "readable", "writable": True}
 
+    def guide(self, mission, *, offset=0, limit=20):
+        """Suggest evidence to inspect, never an authorization or correction verdict."""
+        integer(offset, 0, MAX_STEPS, "offset")
+        integer(limit, 1, 20, "limit")
+        with self._db() as db:
+            current = self._mission(db, mission)
+            rows = db.execute("SELECT id FROM records WHERE mission=? ORDER BY seq", (mission,))
+            records = [self._record(db, mission, row['id']) for row in rows]
+            now = time.time()
+            self._add_correction_links(db, mission, records)
+            self._add_intent_readiness(db, current, now, records)
+            items = []
+            for record in records:
+                kind = record['kind']
+                if kind not in {'intent', 'hint', 'challenge', 'supersession'} and not (
+                    kind == 'evidence' and record['polarity'] == 'negative'
+                ) and not (kind in {'fact', 'assumption', 'evidence'} and record['correction_links']['total']):
+                    continue
+                item = self._guide_item(record)
+                items.append(item)
+            # Categories are explicit, not a recency or numerical relevance score.
+            order = {'intent': 0, 'challenge': 1, 'fact': 2, 'assumption': 2,
+                     'evidence': 3, 'hint': 4, 'supersession': 5}
+            items.sort(key=lambda item: order[item['kind']])
+            selected = items[offset:offset + limit]
+            following = offset + len(selected)
+            return {'goal': current['goal'], 'reason': self._mutation_denial(current, now),
+                    'items': selected, 'total': len(items), 'offset': offset,
+                    'omitted': len(items) - len(selected),
+                    'next_offset': following if following < len(items) else None,
+                    'notice': 'Recorded links are not verdicts. Inspect correction scope and evidence; '
+                              'negative evidence only rules out the method actually tested.'}
+
+    @staticmethod
+    def _guide_item(record):
+        kind = record['kind']
+        reasons = {
+            'intent': 'Inspect this proposed investigation and its linked evidence before acting.',
+            'challenge': 'Inspect this challenge and its evidence; a reference is not a verdict.',
+            'supersession': 'Inspect what changed; citation-only and material changes are not classified.',
+            'hint': 'Inspect this operator hint in the context of the mission goal.',
+            'evidence': 'Inspect this observation and its scope before repeating a method.',
+            'fact': 'Inspect this recorded fact and its linked corrections, not a settled verdict.',
+            'assumption': 'Inspect this assumption and its linked corrections.',
+        }
+        pointers = list(record['refs'])
+        links = record['correction_links']
+        pointers.extend(link['id'] for link in links['links'])
+        item = {'id': record['id'], 'kind': kind, 'author': record['author'],
+                'text': record['text'][:160], 'text_omitted_chars': max(0, len(record['text']) - 160),
+                'reason': reasons[kind], 'pointers': list(dict.fromkeys(pointers)),
+                'corrections_omitted': links['omitted']}
+        if kind == 'evidence':
+            item['polarity'] = record['polarity']
+            if record['polarity'] == 'negative':
+                item['reason'] = 'Inspect this negative observation and the method actually tested before repeating it.'
+            else:
+                item['reason'] = 'Inspect this observation and linked corrections; links are not verdicts.'
+        if kind == 'intent':
+            readiness = record['readiness']
+            item['readiness'] = readiness
+            evidence_links = readiness['evidence_links']['links']
+            item['pointers'] = list(dict.fromkeys(item['pointers'] + [
+                link['id'] for link in evidence_links]))
+            if readiness['state'] == 'held':
+                item['reason'] = 'Coordinate with the holder and inspect linked evidence; do not duplicate held work.'
+            elif readiness['state'] == 'unavailable':
+                item['reason'] = 'Read the evidence; mission mutation is unavailable: ' + readiness['reason']
+            else:
+                polarities = {link['polarity'] for link in evidence_links}
+                if 'positive' in polarities:
+                    item['reason'] += ' Linked positive observations may support it; inspect their scope.'
+                if 'negative' in polarities:
+                    item['reason'] += ' Linked negative observations may rule out specific methods.'
+                if not evidence_links:
+                    item['reason'] += ' No linked evidence is visible.'
+        if links['total']:
+            item['reason'] += ' Linked corrections require inspection; their scope is not classified.'
+        return item
+
     def page(self, mission, *, offset=0, limit=10, kind=None):
         integer(offset, 0, MAX_STEPS, "offset")
         integer(limit, 1, 20, "limit")
