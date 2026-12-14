@@ -1140,7 +1140,9 @@ os._exit(0)
     def test_session_guide_isolated_between_same_named_missions(self):
         persistence = self.session_mode()
         first, first_record = self.make_session_mission(self.path, 'owner-a')
-        second, second_record = self.make_session_mission(self.root / 'second.sqlite3', 'owner-b')
+        alternate = self.root / 'second' / self.path.name
+        alternate.parent.mkdir()
+        second, second_record = self.make_session_mission(alternate, 'owner-b')
         first_negative = first.append('shared', actor='owner-a', kind='evidence',
                                       text='First method failed', polarity='negative')
         second_negative = second.append('shared', actor='owner-b', kind='evidence',
