@@ -12,13 +12,13 @@ Keep separate `HERMES_HOME` directories, session and board databases, credential
 
 In legacy profile mode, `binding.mode` may be `direct`, `managed` or `adaptive`. Missing binding defaults to direct except for an existing guided receipt. Direct/managed register no tool or bundled skill and touch no domain state. In session mode, an unselected session can see the generic tool definition, but it has no mission access. `ADAPTIVE_STORE` and `ADAPTIVE_PROFILE` are explicit **standalone CLI** inputs only.
 
-## Participate in parallel sessions (untagged source)
+## Participate in parallel sessions
 
-Use this mode when one Hermes profile needs several independent investigations. Each participating session selects one exact mission. Unselected sessions remain ordinary: they inherit neither store, even if the profile has an old manual binding or guided receipt. The public alpha.3 install does not include this mode.
+Use this opt-in mode when one Hermes profile needs several independent investigations. Each participating session selects one exact mission. Unselected sessions remain ordinary: they inherit neither store, even if the profile has an old manual binding or guided receipt. Profile mode remains the default.
 
 ### Set up once and identify the session
 
-Use an authorized installation of the matching untagged source and enable Waypoint in the intended local POSIX profile. Stop calls from the old profile-wide registration before switching. Set this key once:
+Use an authorized installation of Waypoint and enable it in the intended local POSIX profile. Stop calls from the old profile-wide registration before switching. Set this key once:
 
 ```sh
 profile=investigator-b
@@ -66,6 +66,10 @@ Adoption does not edit native configuration, remove the original receipt, copy a
 - To roll back to the documented legacy behavior, first stop session-mode callers and explicitly leave any selections you do not want to retain. Unset the one participation setting (`hermes -p "$profile" config unset "$participation_key"`) and refresh only the authorized serving runtime. Existing profile bindings and guided receipts were not migrated or deleted. A fresh legacy registration can again expose its profile-wide binding: do not expect isolation in that mode. Remaining session receipts are dormant, not erased; re-enabling session mode can make still-valid selections usable again.
 
 The offline compatibility suite targets unmodified Hermes v0.23.3 and v0.23.6. It exercises the real native agent executor and one file-backed local profile, not a live gateway, model call, hosted profile, or frozen managed worker. Waypoint uses the native physical session ID and verifies its conversation metadata and local persisted session row; missing or conflicting context is rejected, never substituted with a saved profile binding. Tool definitions are shared across the profile and do not reveal the selected mission IDs. Private receipts detect malformed, altered or misplaced content, but same-UID callers with access to the profile and stores remain trusted. See [Security](SECURITY.md#trust-model).
+
+## Find evidence with the guide
+
+In a selected mission, call `mission_knowledge(action="guide", mission="MISSION_ID")`. Follow item `pointers` with `detail`, and use `next_offset` when results are omitted. The guide is read-only and remains available on stopped missions; it does not assign or reserve work. Corrections are links, not verdicts, and negative observations apply to the method tested. Coordinate with the holder of an active intent.
 
 ## Guided participation in a fresh local session
 

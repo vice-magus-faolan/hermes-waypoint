@@ -439,6 +439,12 @@ class Store:
                 'text': record['text'][:160], 'text_omitted_chars': max(0, len(record['text']) - 160),
                 'reason': reasons[kind], 'pointers': list(dict.fromkeys(pointers)),
                 'corrections_omitted': links['omitted']}
+        if kind == 'evidence':
+            item['polarity'] = record['polarity']
+            if record['polarity'] == 'negative':
+                item['reason'] = 'Inspect this negative observation and the method actually tested before repeating it.'
+            else:
+                item['reason'] = 'Inspect this observation and linked corrections; links are not verdicts.'
         if kind == 'intent':
             readiness = record['readiness']
             item['readiness'] = readiness

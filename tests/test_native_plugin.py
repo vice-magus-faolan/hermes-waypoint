@@ -638,7 +638,8 @@ os._exit(0)
         recent_evidence = call('append', kind='evidence', text='Recent result evidence', polarity='positive')
         recent_fact = call('append', kind='fact', text='Recent conclusion', refs=[recent_evidence])
         recent_challenge = call('append', kind='challenge', text='Question the recent conclusion',
-                                refs=[recent_fact, observation])
+                                refs=[recent_fact, recent_evidence, observation])
+        noise = call('append', kind='evidence', text='Uncorrected noise', polarity='positive')
         cite = call('append', kind='supersession', text='Citation only', refs=[support])
         material = call('append', kind='supersession', text='Changed conclusion', refs=[old])
         foreign = self.scoped_result(peer, action='append', mission='foreign', kind='intent', text='Foreign')
@@ -652,6 +653,14 @@ os._exit(0)
         self.assertIn(newer, entries)
         self.assertIn(challenge, entries)
         self.assertIn(failed, entries)
+        self.assertEqual(entries[failed]['polarity'], 'negative')
+        self.assertIn('method', entries[failed]['reason'])
+        self.assertEqual(entries[support]['polarity'], 'positive')
+        self.assertIn('not verdicts', entries[support]['reason'])
+        self.assertEqual(entries[recent_evidence]['polarity'], 'positive')
+        self.assertIn(recent_challenge, entries[recent_evidence]['pointers'])
+        self.assertNotIn(noise, entries)
+        self.assertEqual([item['kind'] for item in guide['items'][:3]], ['intent'] * 3)
         self.assertIn(recent_fact, entries)
         self.assertIn(recent_challenge, entries[recent_fact]['pointers'])
         self.assertIn('not a settled verdict', entries[recent_fact]['reason'])
@@ -1128,6 +1137,35 @@ os._exit(0)
         if lookup is not None:
             lookup.assert_called_once_with(self.home)
 
+    def test_session_guide_isolated_between_same_named_missions(self):
+        persistence = self.session_mode()
+        first, first_record = self.make_session_mission(self.path, 'owner-a')
+        second, second_record = self.make_session_mission(self.root / 'second.sqlite3', 'owner-b')
+        first_negative = first.append('shared', actor='owner-a', kind='evidence',
+                                      text='First method failed', polarity='negative')
+        second_negative = second.append('shared', actor='owner-b', kind='evidence',
+                                        text='Second method failed', polarity='negative')
+        a = self.selected_session(persistence, 'guide-session-a', first, 'owner-a')
+        b = self.selected_session(persistence, 'guide-session-b', second, 'owner-b')
+        unselected = self.session_agent(persistence, 'guide-session-unselected')
+        before = (first.path.read_bytes(), second.path.read_bytes())
+        for agent, expected, foreign in ((a, first_negative, second_negative),
+                                         (b, second_negative, first_negative),
+                                         (a, first_negative, second_negative)):
+            reply = self.session_dispatch(agent, 'guide')
+            self.assertTrue(reply['ok'], reply)
+            items = {item['id']: item for item in reply['result']['items']}
+            self.assertIn(expected, items)
+            self.assertNotIn(foreign, items)
+            self.assertEqual(items[expected]['polarity'], 'negative')
+            detail = self.session_dispatch(agent, 'detail', record_id=expected)
+            self.assertTrue(detail['ok'], detail)
+            self.assertEqual(detail['result']['id'], expected)
+        self.assertFalse(self.session_dispatch(unselected, 'guide')['ok'])
+        self.assert_session_detail(a, first_record)
+        self.assert_session_detail(b, second_record, text='owner-b seed')
+        self.assertEqual((first.path.read_bytes(), second.path.read_bytes()), before)
+
     def test_session_refuses_plugin_fork_with_parent_identity(self):
         from agent.plugin_session_fork import _TURN_ORIGIN
         _, _, record, parent = self.selected_session_fixture()
@@ -1577,7 +1615,7 @@ os._exit(0)
                 candidate = next(p for p in manager.list_plugins() if p['key'] == 'hermes-waypoint')
                 self.assertTrue(candidate['enabled'], candidate)
                 self.assertIsNone(candidate['error'], candidate)
-                self.assertEqual(candidate['version'], '0.1.0-alpha.3')
+                self.assertEqual(candidate['version'], '0.1.0-alpha.4')
                 self.assertIsNotNone(manager.find_plugin_skill('hermes-waypoint:adaptive-exploration'))
                 managers.append(manager)
             finally:

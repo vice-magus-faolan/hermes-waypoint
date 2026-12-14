@@ -14,7 +14,7 @@ Waypoint is an opt-in alpha. You can install the public source without a GitHub 
 
 Install Git, Python 3.14, and one of the [pinned Hermes versions](#compatibility-checks). Choose a fresh profile name, or use an existing named profile you are authorized to configure and skip the create command.
 
-The install block resolves the published `v0.1.0-alpha.3` tag to the full commit SHA Hermes requires. It stops if the tag is unavailable. The publisher must create a lightweight tag directly at the verified merge commit.
+The install block resolves the published `v0.1.0-alpha.4` tag to the full commit SHA Hermes requires. It stops if the tag is unavailable. The publisher must create a lightweight tag directly at the verified merge commit.
 
 Before pasting the first block, type `bash` to start a separate Bash process. Run all five steps in that same child shell so the variables carry over. An error can end the child without closing your everyday shell. If that happens, stop and check what completed before continuing.
 
@@ -46,15 +46,15 @@ Continue only if Waypoint is absent and its binding is unset or empty. “Config
 
 ```sh
 waypoint_url=https://github.com/vice-magus-faolan/hermes-waypoint.git
-waypoint_tag=refs/tags/v0.1.0-alpha.3
+waypoint_tag=refs/tags/v0.1.0-alpha.4
 # Preserve trailing newlines so the whole lookup response can be checked.
 if ! waypoint_row=$(git ls-remote --exit-code "$waypoint_url" "$waypoint_tag" "${waypoint_tag}^{}" && printf '.'); then
-  printf 'Could not resolve the published Waypoint alpha.3 tag.\n' >&2
+  printf 'Could not resolve the published Waypoint alpha.4 tag.\n' >&2
   exit 1
 fi
 waypoint_sha=${waypoint_row%%$'\t'*}
 if [[ ! $waypoint_sha =~ ^[0-9a-f]{40}$ || $waypoint_row != "$waypoint_sha"$'\t'"$waypoint_tag"$'\n.' ]]; then
-  printf 'Expected exactly one lightweight Waypoint alpha.3 tag row.\n' >&2
+  printf 'Expected exactly one lightweight Waypoint alpha.4 tag row.\n' >&2
   exit 1
 fi
 hermes -p "$profile" plugins install "$waypoint_url" \
@@ -100,8 +100,6 @@ Check that Waypoint is enabled and the binding has your store path and actor lab
 
 ### 4. Append, page and read one exact record
 
-**Untagged development capability:** In a checkout containing the investigation guide, call `mission_knowledge` with `{"action":"guide","mission":"parser-investigation"}` to find linked leads, challenges, negative observations and potential collaborators. Follow each item's `pointers` with `detail`, and use `next_offset` to inspect omitted items. Corrections do not establish a verdict; inspect their text and references. Held work calls for coordination, not duplication. The guide is read-only and does not authorize or assign work. The pinned release does not yet include this capability.
-
 Open a new Hermes session with the same profile using `hermes -p "$profile"`. Send the lines below to the agent one at a time, starting while the mutation window is open. The sample records a fictional finding. Substitute a sanitized observation for a real investigation.
 
 ```text
@@ -122,6 +120,10 @@ hermes -p "$profile" plugins disable hermes-waypoint
 
 Type `exit` to return to your original shell. Evidence remains available through the standalone CLI. See [Manually bind, check or leave a mission](OPERATIONS.md#manually-bind-check-or-leave-a-mission) to clear or restore the saved binding, [suspend or resume a mission](OPERATIONS.md#suspend-and-explicitly-resume-the-same-mission) and [backup and recovery](OPERATIONS.md#backup-version-pinned-recovery-and-rollback).
 
+## Find what to investigate
+
+In a selected mission, call `mission_knowledge` with `{"action":"guide","mission":"parser-investigation"}` to find leads, challenges, negative observations and held work. Follow each item's `pointers` with `detail`; use `next_offset` to inspect omitted items. Corrections are not verdicts: inspect their scope and evidence. Negative observations concern the method actually tested. Coordinate on held work rather than duplicating it. Guide reads are bounded, remain available when a mission is stopped, and do not reserve or assign work.
+
 ## Limits
 
 - Actor labels attribute records; they do not authenticate users or grant or restrict access. Rely on filesystem permissions, and share only with trusted participants. Waypoint does not isolate hostile users or provide tamper-evident history. Anyone with filesystem write access can modify the store.
@@ -130,7 +132,7 @@ Type `exit` to return to your original shell. Evidence remains available through
 
 See [store trust and profile isolation](OPERATIONS.md#store-trust-and-profile-isolation) for safe setup and sharing, and [security reporting](SECURITY.md) for vulnerabilities.
 
-For multiple independent investigations in one profile, see [session participation](OPERATIONS.md#participate-in-parallel-sessions-untagged-source). This feature is not part of the published alpha.3 tag used by the quickstart.
+For multiple independent investigations in one profile, see [session participation](OPERATIONS.md#participate-in-parallel-sessions). It is opt-in; profile mode remains the default.
 
 ## Compatibility checks
 
@@ -141,9 +143,9 @@ The compatibility suite uses Python 3.14 and unmodified Hermes at two fixed revi
 | `standalone-tests` | `v0.23.3` | `caafe5389ae585ef77387a962aee05b1bcf17029` |
 | `standalone-tests-current` | `v0.23.6` | `a6d60eda2aa6d0bf59189a79647ca8e35600a141` |
 
-The [workflow](.github/workflows/tests.yml) tests GitHub's proposed merge result for a pull request and the pushed commit for a push to `main`. Both jobs use their pinned upstream `uv.lock` and run native validation, Doctor and the full product suite offline with a read-only committed source snapshot and disposable non-root state. The native suite covers install, enable, disable and scoped dispatch. The untagged session test uses Hermes' executor with two selected sessions and an unselected session in one registration, without contacting a model or running a gateway.
+The [workflow](.github/workflows/tests.yml) tests GitHub's proposed merge result for a pull request and the pushed commit for a push to `main`. Both jobs use their pinned upstream `uv.lock` and run native validation, Doctor and the full product suite offline with a read-only committed source snapshot and disposable non-root state. The native suite covers install, enable, disable and scoped dispatch. The session test uses Hermes' executor with two selected sessions and an unselected session in one registration, without contacting a model or running a gateway.
 
-Each job bundles a simulated lightweight `v0.1.0-alpha.3` tag pointing to the tested checkout in a separate local repository. In the container, the walkthrough runs the First mission shell blocks with only the Git URL replaced by the local fixture. The verifier checks both the SHA resolved by the shell and the installed Git HEAD against the independently supplied checkout SHA. It then checks tool registration in a fresh profile after install, enable and disable, and dispatches the documented append, page and detail calls through the native registry. Public HTTPS acceptance requires the published tag and a separate run of the unmodified install block. The walkthrough does not exercise a live gateway or model responses.
+Each job bundles a simulated lightweight `v0.1.0-alpha.4` tag pointing to the tested checkout in a separate local repository. In the container, the walkthrough runs the First mission shell blocks with only the Git URL replaced by the local fixture. The verifier checks both the SHA resolved by the shell and the installed Git HEAD against the independently supplied checkout SHA. It then checks tool registration in a fresh profile after install, enable and disable, and dispatches the documented append, page and detail calls through the native registry. Public HTTPS acceptance requires the published tag and a separate run of the unmodified install block. The walkthrough does not exercise a live gateway or model responses.
 
 On a Docker-capable contributor host, prepare a fresh owned directory for the committed snapshot and build both images.
 
