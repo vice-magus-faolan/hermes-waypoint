@@ -76,9 +76,9 @@ class Sessions:
         self.guided = guided
         self.config_path = guided.config_path
 
-    def settings(self):
+    def settings(self, *, worker_read=False):
         require(os.name == "posix", "session participation requires a local POSIX profile")
-        settings = read_settings(self.config_path, self.guided.plugin_id, local=True)
+        settings = read_settings(self.config_path, self.guided.plugin_id, local=True, worker_read=worker_read)
         require(settings.get("participation") == "session", "session participation is not enabled")
         return settings
 
@@ -132,8 +132,8 @@ class Sessions:
             raise NativeSessionUnavailable("Hermes session storage unavailable") from None
 
     @contextmanager
-    def current(self, session):
-        self.settings()
+    def current(self, session, *, worker_read=False):
+        self.settings(worker_read=worker_read)
         path = self.path(session)
         with ExitStack() as stack:
             try:
@@ -156,10 +156,12 @@ class Sessions:
         require(not turn_origin, IDENTITY)
         scope = current_scope()
         require(not isinstance(scope, TurnScope) or scope.session == session, IDENTITY)
+        # Frozen config can attest these reads, not operator commands or mutations.
+        worker_read = isinstance(params, dict) and params.get("action") in ("check", "detail")
         # The shared per-session lock spans the operation, not just receipt lookup.
         # A successful leave waits for admitted work; no later call can rebind this ID.
         try:
-            with self.current(session) as receipt:
+            with self.current(session, worker_read=worker_read) as receipt:
                 self.require_native(receipt, conversation=conversation)
                 require(isinstance(params, dict) and params.get("mission") == receipt.mission,
                         "session mission mismatch")
