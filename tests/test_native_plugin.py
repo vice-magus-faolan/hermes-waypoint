@@ -1137,6 +1137,10 @@ os._exit(0)
         self.assertGreater(observed['mission_connections'], 0)  # Calibrate the denied-case observer.
         self.assertEqual(self.selection_snapshot(), before)
 
+    def test_native_managed_worker_refuses_unavailable_config_backend(self):
+        _, _, record, agent = self.selected_session_fixture()
+        self.assert_managed_session_denied(agent, record, unavailable_backend=True, error='local config unverified')
+
     def test_native_managed_worker_does_not_inherit_or_restore_selections(self):
         from hermes_cli.plugins import save_plugin_setting
 
@@ -1838,7 +1842,7 @@ os._exit(0)
 
 
 def _managed_session_probe(config, session_id, turn_session, requests, mission_path,
-                           safe_mode=False, ignore_user_config=False):
+                           safe_mode=False, ignore_user_config=False, unavailable_backend=False):
     # Match the child's bootstrap order; no Hermes config, agent or plugin runtime
     # is imported by this module's top level before the native admission policy binds.
     from agent.managed_worker import bind_worker_policy
@@ -1853,10 +1857,11 @@ def _managed_session_probe(config, session_id, turn_session, requests, mission_p
     if turn_session is not None:
         scope = scope.for_turn(turn_session, 'fixture-turn', Fence(1, 1))
     with push_state(scope=scope):
-        return _probe_registered_tool(home, session_id, requests, Path(mission_path).as_uri())
+        return _probe_registered_tool(home, session_id, requests, Path(mission_path).as_uri(),
+                                      unavailable_backend=unavailable_backend)
 
 
-def _probe_registered_tool(home, session_id, requests, mission_uri):
+def _probe_registered_tool(home, session_id, requests, mission_uri, *, unavailable_backend):
     observed = dict(registered=False, replies=[], config_opens=[], mission_connections=0)
     config_path = str(home / 'config.yaml')
 
@@ -1878,8 +1883,12 @@ def _probe_registered_tool(home, session_id, requests, mission_uri):
     if observed['registered']:
         with closing(open_persistence(profile_scope(home=home))) as persistence:
             agent = NativePluginTests.session_agent(persistence, session_id, create=False)
-            observed['replies'] = [json.loads(agent._invoke_tool('mission_knowledge', request, 'fixture-call'))
-                                   for request in requests]
+            # Leave bootstrap and registration healthy; fault only the runtime lookup.
+            backend = (patch.dict(os.environ, HERMES_CONFIG_BACKEND='waypoint-test-unavailable')
+                       if unavailable_backend else nullcontext())
+            with backend:
+                observed['replies'] = [json.loads(agent._invoke_tool('mission_knowledge', request, 'fixture-call'))
+                                       for request in requests]
     return observed
 
 

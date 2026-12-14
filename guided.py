@@ -53,6 +53,11 @@ def _require_ordinary_worker(config_path, scope):
 def read_settings(config_path, plugin_id, *, local=False, worker_read=False):
     require(config_path is not None, UNVERIFIED)
     try:
+        from hermes_cli.config_backend import ConfigBackendUnavailable
+    except ImportError:
+        raise Refused(UNVERIFIED) from None
+
+    try:
         from agent.safe_worker_policy import worker_config_snapshot
         from hermes_cli.config import get_config_path, read_user_config_raw
         from hermes_cli.config_backend import supports_file_tooling
@@ -75,7 +80,7 @@ def read_settings(config_path, plugin_id, *, local=False, worker_read=False):
             if local:
                 require(config_path.is_file(), UNVERIFIED)
             value = read_user_config_raw(config_path)
-    except Exception:
+    except (ConfigBackendUnavailable, Exception):
         raise Refused(UNVERIFIED) from None
     return _plugin_settings(value, plugin_id)
 
