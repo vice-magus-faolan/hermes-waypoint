@@ -13,7 +13,7 @@ import tempfile
 
 README = Path("/source/README.md")
 PUBLIC_URL = "https://github.com/vice-magus-faolan/hermes-waypoint.git"
-QUICKSTART_TAG = "v0.1.0-alpha.4"
+QUICKSTART_TAG = "v0.1.0-alpha.5"
 
 
 def first_mission():
