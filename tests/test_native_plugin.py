@@ -1471,7 +1471,7 @@ os._exit(0)
 
     def test_one_native_registration_serves_independent_sessions(self):
         from agent.prompt_cache_scope import conversation_id
-        from hermes_cli.plugins import save_plugin_setting
+        from hermes_cli.plugins import get_plugin_manager, save_plugin_setting
 
         def invoke_operator(*args):
             env = dict(os.environ, HOME=str(self.root), HERMES_HOME=str(self.home),
@@ -1510,9 +1510,13 @@ os._exit(0)
         persistence = self.open_session_store()
         a, b, ordinary = (self.session_agent(persistence, f'waypoint-native-{label}')
                           for label in ('a', 'b', 'ordinary'))
-        self.manager.discover_and_load()
+        # Share the profile manager with lazy result hooks so they don't replace the entry.
+        session_manager = get_plugin_manager()
+        self.assertEqual(session_manager.scope_key, str(self.home))
+        self.addCleanup(session_manager.unload)
+        session_manager.discover_and_load()
         entry = self.registry.get_entry('mission_knowledge', scope=str(self.home))
-        self.assertIsNotNone(entry, self.manager.list_plugins())
+        self.assertIsNotNone(entry, session_manager.list_plugins())
         definitions = self.registry.get_definitions({'mission_knowledge'})
         props = definitions[0]['function']['parameters']['properties']
         self.assertEqual(props['mission'], {'type': 'string'})
