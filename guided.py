@@ -33,7 +33,24 @@ def capture_config_path():
         return None
 
 
-def read_settings(config_path, plugin_id, *, local=False):
+def _require_ordinary_worker(config_path, scope):
+    # The public snapshot reader does not expose ignore_user_config, and
+    # safe_worker_enabled() is false for ignore-only workers. Use the native
+    # PID-checked policy (never the raw global); missing policy data denies access.
+    from agent.safe_worker_policy import _current_policy
+    from hermes_cli.config_backend import FileBackend, get_config_backend
+    from hermes_constants import get_routing_process_hermes_home
+    from hermes_scope import TurnScope
+
+    policy = _current_policy()
+    require(policy is not None and policy.safe_mode is False and policy.ignore_user_config is False, UNVERIFIED)
+    home = config_path.parent
+    require(isinstance(scope, TurnScope) and scope.home() == str(home), UNVERIFIED)
+    require(home.is_absolute() and home == get_routing_process_hermes_home(), UNVERIFIED)
+    require(type(get_config_backend()) is FileBackend, UNVERIFIED)
+
+
+def read_settings(config_path, plugin_id, *, local=False, worker_read=False):
     require(config_path is not None, UNVERIFIED)
     try:
         from hermes_cli.config_backend import ConfigBackendUnavailable
@@ -53,12 +70,22 @@ def read_settings(config_path, plugin_id, *, local=False):
             require(Path(get_config_path()) == config_path, UNVERIFIED)
         if local:
             require(config_path == Path(get_hermes_home()) / "config.yaml", UNVERIFIED)
-        require(worker_config_snapshot() is None and supports_file_tooling(), UNVERIFIED)
-        if local:
-            require(config_path.is_file(), UNVERIFIED)
-        value = read_user_config_raw(config_path)
+        snapshot = worker_config_snapshot()
+        if snapshot is not None:
+            require(local and worker_read, UNVERIFIED)
+            _require_ordinary_worker(config_path, scope)
+            value = snapshot
+        else:
+            require(supports_file_tooling(), UNVERIFIED)
+            if local:
+                require(config_path.is_file(), UNVERIFIED)
+            value = read_user_config_raw(config_path)
     except (ConfigBackendUnavailable, Exception):
         raise Refused(UNVERIFIED) from None
+    return _plugin_settings(value, plugin_id)
+
+
+def _plugin_settings(value, plugin_id):
     for key in ("plugins", "entries", plugin_id, "settings"):
         require(isinstance(value, dict), UNVERIFIED)
         if key not in value:

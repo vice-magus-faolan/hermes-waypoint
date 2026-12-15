@@ -1002,7 +1002,8 @@ os._exit(0)
         self.addCleanup(persistence.close)
         return persistence
 
-    def session_agent(self, persistence, sid, *, create=True, **metadata) -> Any:
+    @staticmethod
+    def session_agent(persistence, sid, *, create=True, **metadata) -> Any:
         from persistence.conversation.sessions import NewSession
         from run_agent import AIAgent
         if create:
@@ -1087,6 +1088,93 @@ os._exit(0)
         store, record = self.make_session_mission(self.path, 'owner-a')
         agent = self.selected_session(persistence, 'waypoint-native-selected', store, 'owner-a')
         return persistence, store, record, agent
+
+    def managed_session_probe(self, agent, *requests, frozen=None, **worker):
+        from hermes_cli.config import read_user_config_raw
+
+        payload = dict(config=read_user_config_raw() if frozen is None else frozen,
+                       session_id=agent.session_id, turn_session=agent.session_id,
+                       requests=requests, mission_path=str(self.path)) | worker
+        result = subprocess.run([sys.executable, '-B', str(Path(__file__).resolve()), '--managed-session-probe'],
+                                input=json.dumps(payload), env=dict(os.environ, HERMES_HOME=str(self.home)),
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        observed = json.loads(result.stdout)
+        self.assertEqual(observed['config_opens'], [], observed)
+        return observed
+
+    def assert_managed_session_denied(self, agent, record, *, error, **worker):
+        observed = self.managed_session_probe(
+            agent, dict(action='check', mission='shared'),
+            dict(action='detail', mission='shared', record_id=record), **worker)
+        self.assertTrue(observed['registered'], observed)
+        self.assertEqual(observed['replies'], [dict(ok=False, error=error)] * 2)
+        self.assertEqual(observed['mission_connections'], 0)
+
+    def test_native_managed_worker_reads_frozen_selected_session(self):
+        from hermes_cli.config import read_user_config_raw
+
+        _, store, record, agent = self.selected_session_fixture()
+        frozen = read_user_config_raw()
+        # The saved profile setting no longer agrees with the admitted turn.
+        saved = read_user_config_raw()
+        saved['plugins']['entries']['hermes-waypoint']['settings']['participation'] = 'profile'
+        (self.home / 'config.yaml').write_text(json.dumps(saved), encoding='utf-8')
+        store.create('foreign', actor='owner-a', origin='fixture', goal='keep separate', acceptance='not disclosed')
+        foreign = store.append('foreign', actor='owner-a', kind='evidence', text='foreign evidence')
+        before = self.selection_snapshot()
+        observed = self.managed_session_probe(
+            agent, dict(action='check', mission='shared'), dict(action='detail', mission='shared', record_id=record),
+            dict(action='detail', mission='foreign', record_id=foreign),
+            dict(action='append', mission='shared', kind='evidence', text='must not be saved'), frozen=frozen)
+        self.assertTrue(observed['registered'], observed)
+        check, detail, mismatch, append = observed['replies']
+        self.assertEqual(check, dict(ok=True, result=dict(state='readable', writable=True)))
+        self.assertTrue(detail['ok'], detail)
+        self.assertEqual((detail['result']['id'], detail['result']['text']), (record, 'owner-a seed'))
+        self.assertEqual(mismatch, dict(ok=False, error='session mission mismatch'))
+        self.assertEqual(append, dict(ok=False, error='local config unverified'))
+        self.assertGreater(observed['mission_connections'], 0)  # Calibrate the denied-case observer.
+        self.assertEqual(self.selection_snapshot(), before)
+
+    def test_native_managed_worker_refuses_unavailable_config_backend(self):
+        _, _, record, agent = self.selected_session_fixture()
+        self.assert_managed_session_denied(agent, record, unavailable_backend=True, error='local config unverified')
+
+    def test_native_managed_worker_does_not_inherit_or_restore_selections(self):
+        from hermes_cli.plugins import save_plugin_setting
+
+        persistence, store, record, agent = self.selected_session_fixture()
+        # Even a valid dormant binding to this same store grants no worker access.
+        save_plugin_setting('hermes-waypoint', ('binding',), dict(mode='adaptive', store=str(self.path), actor='owner-a'))
+        missing = self.session_agent(persistence, 'waypoint-native-unselected-worker')
+        retired = self.selected_session(persistence, 'waypoint-native-retired-worker', store, 'owner-a')
+        leave_ref = json.loads(self.session_receipt(retired).read_bytes())['generation']
+        self.session_command('leave', retired.session_id, leave_ref)
+        self.assert_managed_session_denied(missing, record, error='no Waypoint selection for this session')
+        self.assert_managed_session_denied(retired, record, error='session selection retired; use a fresh Hermes session')
+        self.assert_managed_session_denied(agent, record, turn_session=missing.session_id,
+                                           error='missing, conflicting or stale Hermes session identity')
+
+    def test_native_restricted_worker_cannot_read_selected_session(self):
+        _, _, record, agent = self.selected_session_fixture()
+        # Same valid settings, selection and turn as the ordinary control. Ignore-only
+        # can reach the registered handler; safe mode is stopped by native discovery.
+        self.assert_managed_session_denied(agent, record, ignore_user_config=True, error='local config unverified')
+        safe = self.managed_session_probe(agent, dict(action='detail', mission='shared', record_id=record),
+                                          safe_mode=True, ignore_user_config=True)
+        self.assertEqual(safe, dict(registered=False, replies=[], config_opens=[], mission_connections=0))
+
+    def test_native_frozen_session_requires_verified_turn_and_settings(self):
+        from hermes_cli.config import read_user_config_raw
+
+        _, _, record, agent = self.selected_session_fixture()
+        self.assert_managed_session_denied(agent, record, turn_session=None, error='local config unverified')
+        frozen = read_user_config_raw()
+        entry = frozen['plugins']['entries']['hermes-waypoint']
+        # Native registration accepts the legacy subtree. Serving must not treat it as settings.
+        entry['config'] = entry.pop('settings')
+        self.assert_managed_session_denied(agent, record, frozen=frozen, error='session participation is not enabled')
 
     def registered_participation(self):
         # Bind test hooks to the actual production closures, not a module
@@ -1383,7 +1471,7 @@ os._exit(0)
 
     def test_one_native_registration_serves_independent_sessions(self):
         from agent.prompt_cache_scope import conversation_id
-        from hermes_cli.plugins import save_plugin_setting
+        from hermes_cli.plugins import get_plugin_manager, save_plugin_setting
 
         def invoke_operator(*args):
             env = dict(os.environ, HOME=str(self.root), HERMES_HOME=str(self.home),
@@ -1422,9 +1510,13 @@ os._exit(0)
         persistence = self.open_session_store()
         a, b, ordinary = (self.session_agent(persistence, f'waypoint-native-{label}')
                           for label in ('a', 'b', 'ordinary'))
-        self.manager.discover_and_load()
+        # Share the profile manager with lazy result hooks so they don't replace the entry.
+        session_manager = get_plugin_manager()
+        self.assertEqual(session_manager.scope_key, str(self.home))
+        self.addCleanup(session_manager.unload)
+        session_manager.discover_and_load()
         entry = self.registry.get_entry('mission_knowledge', scope=str(self.home))
-        self.assertIsNotNone(entry, self.manager.list_plugins())
+        self.assertIsNotNone(entry, session_manager.list_plugins())
         definitions = self.registry.get_definitions({'mission_knowledge'})
         props = definitions[0]['function']['parameters']['properties']
         self.assertEqual(props['mission'], {'type': 'string'})
@@ -1751,3 +1843,60 @@ os._exit(0)
                 reset_hermes_home_override(token)
         self.assertEqual(store.export_markdown('shared'), before)
         self.assertEqual(self.path.read_bytes(), before_bytes)
+
+
+def _managed_session_probe(config, session_id, turn_session, requests, mission_path,
+                           safe_mode=False, ignore_user_config=False, unavailable_backend=False):
+    # Match the child's bootstrap order; no Hermes config, agent or plugin runtime
+    # is imported by this module's top level before the native admission policy binds.
+    from agent.managed_worker import bind_worker_policy
+
+    bind_worker_policy(dict(policy=dict(config_json=json.dumps(config)), safe_mode=safe_mode,
+                            ignore_user_config=ignore_user_config))
+    from hermes_constants import get_hermes_home
+    from hermes_scope import LOCAL_OWNER, LOCAL_TENANT, Fence, Scope, push_state
+
+    home = get_hermes_home()
+    scope = Scope(LOCAL_TENANT, str(home), LOCAL_OWNER)
+    if turn_session is not None:
+        scope = scope.for_turn(turn_session, 'fixture-turn', Fence(1, 1))
+    with push_state(scope=scope):
+        return _probe_registered_tool(home, session_id, requests, Path(mission_path).as_uri(),
+                                      unavailable_backend=unavailable_backend)
+
+
+def _probe_registered_tool(home, session_id, requests, mission_uri, *, unavailable_backend):
+    observed = dict(registered=False, replies=[], config_opens=[], mission_connections=0)
+    config_path = str(home / 'config.yaml')
+
+    def audit(event, args):
+        if event == 'open' and args[0] in (config_path, os.fsencode(config_path)):
+            observed['config_opens'].append(args[1:])
+        if event == 'sqlite3.connect' and str(args[0]).partition('?')[0] == mission_uri:
+            observed['mission_connections'] += 1
+
+    # Observe attempts as well as successful opens, from discovery through dispatch.
+    sys.addaudithook(audit)
+    from hermes_cli.plugins import get_plugin_manager
+    from persistence_assembly import open_persistence, profile_scope
+    from tools.registry import registry
+
+    manager = get_plugin_manager()
+    manager.discover_and_load()
+    observed['registered'] = registry.get_entry('mission_knowledge', scope=str(home)) is not None
+    if observed['registered']:
+        with closing(open_persistence(profile_scope(home=home))) as persistence:
+            agent = NativePluginTests.session_agent(persistence, session_id, create=False)
+            # Leave bootstrap and registration healthy; fault only the runtime lookup.
+            backend = (patch.dict(os.environ, HERMES_CONFIG_BACKEND='waypoint-test-unavailable')
+                       if unavailable_backend else nullcontext())
+            with backend:
+                observed['replies'] = [json.loads(agent._invoke_tool('mission_knowledge', request, 'fixture-call'))
+                                       for request in requests]
+    return observed
+
+
+if __name__ == '__main__' and sys.argv[1:] == ['--managed-session-probe']:
+    with redirect_stdout(sys.stderr):
+        worker_observation = _managed_session_probe(**json.load(sys.stdin))
+    print(json.dumps(worker_observation))
