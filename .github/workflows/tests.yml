@@ -14,6 +14,8 @@ jobs:
     timeout-minutes: 25
     env:
       WAYPOINT_TEST_IMAGE: hermes-waypoint-tests:0.23.3
+      HERMES_TAG: v0.23.3
+      HERMES_COMMIT: caafe5389ae585ef77387a962aee05b1bcf17029
     steps: &offline-tests
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -38,23 +40,48 @@ jobs:
           git -C "$quickstart_repo" bundle create "$RUNNER_TEMP/waypoint-quickstart.bundle" "$quickstart_ref"
       - name: Build locked official Hermes runtime
         run: |
-          build_args=()
-          if [[ -n "${HERMES_TAG:-}${HERMES_COMMIT:-}" ]]; then
-            build_args+=(--build-arg "HERMES_TAG=${HERMES_TAG:?}" --build-arg "HERMES_COMMIT=${HERMES_COMMIT:?}")
-          fi
-          docker build "${build_args[@]}" -t "$WAYPOINT_TEST_IMAGE" - < tests/Dockerfile
+          docker build --build-arg "HERMES_TAG=${HERMES_TAG:?}" --build-arg "HERMES_COMMIT=${HERMES_COMMIT:?}" \
+            -t "$WAYPOINT_TEST_IMAGE" - < tests/Dockerfile
       - name: Native validation, complete product suite and README first mission
         env:
-          WAYPOINT_TEST_PROJECT: waypoint-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+          WAYPOINT_TEST_PROJECT: waypoint-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ env.HERMES_TAG }}
+          WAYPOINT_EXPECTED_HERMES_COMMIT: ${{ env.HERMES_COMMIT }}
         run: |
           checkout_sha=$(git rev-parse HEAD)
           bash scripts/verify-docker.sh "$RUNNER_TEMP/waypoint-source" "$RUNNER_TEMP/waypoint-quickstart.bundle" "$checkout_sha"
 
-  standalone-tests-current:
+  # Each newer pin runs the same complete suite in its own leg.
+  current-pins:
+    name: current-pins (${{ matrix.tag }})
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tag: v0.23.6
+            image: hermes-waypoint-tests:0.23.6
+            commit: a6d60eda2aa6d0bf59189a79647ca8e35600a141
+          - tag: v1.0.7
+            image: hermes-waypoint-tests:1.0.7
+            commit: 364f6582025d4c9c85690e1030924699f175b02d
     env:
-      WAYPOINT_TEST_IMAGE: hermes-waypoint-tests:0.23.6
-      HERMES_TAG: v0.23.6
-      HERMES_COMMIT: a6d60eda2aa6d0bf59189a79647ca8e35600a141
+      WAYPOINT_TEST_IMAGE: ${{ matrix.image }}
+      HERMES_TAG: ${{ matrix.tag }}
+      HERMES_COMMIT: ${{ matrix.commit }}
     steps: *offline-tests
+
+  # Required check name. Evaluated even after leg failures and fails
+  # unless every current-pin leg succeeded.
+  standalone-tests-current:
+    needs: current-pins
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every current Hermes pin
+        env:
+          RESULT: ${{ needs.current-pins.result }}
+        run: |
+          printf 'current-pins result: %s\n' "$RESULT"
+          test "$RESULT" = success
