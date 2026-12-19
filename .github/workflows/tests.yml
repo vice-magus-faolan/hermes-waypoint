@@ -45,7 +45,7 @@ jobs:
       - name: Native validation, complete product suite and README first mission
         env:
           WAYPOINT_TEST_PROJECT: waypoint-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ env.HERMES_TAG }}
-          WAYPOINT_EXPECTED_HERMES_COMMIT: ${{ env.HERMES_COMMIT }}
+          WAYPOINT_EXPECTED_HERMES_COMMIT: ${{ matrix.tag == 'v1.0.7' && '0000000000000000000000000000000000000000' || env.HERMES_COMMIT }}
         run: |
           checkout_sha=$(git rev-parse HEAD)
           bash scripts/verify-docker.sh "$RUNNER_TEMP/waypoint-source" "$RUNNER_TEMP/waypoint-quickstart.bundle" "$checkout_sha"
