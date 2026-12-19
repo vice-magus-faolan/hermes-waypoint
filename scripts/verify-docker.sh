@@ -20,6 +20,14 @@ if (( $# >= 2 )); then
                   --env WAYPOINT_QUICKSTART_BUNDLE=/waypoint-quickstart.bundle
                   --env "WAYPOINT_QUICKSTART_EXPECTED_SHA=$expected_sha")
 fi
+commit_env=()
+if [[ -v WAYPOINT_EXPECTED_HERMES_COMMIT ]]; then
+    if [[ ! $WAYPOINT_EXPECTED_HERMES_COMMIT =~ ^[0-9a-f]{40}$ ]]; then
+        printf 'Expected a full lowercase Hermes commit SHA.\n' >&2
+        exit 1
+    fi
+    commit_env=(--env "WAYPOINT_EXPECTED_HERMES_COMMIT=$WAYPOINT_EXPECTED_HERMES_COMMIT")
+fi
 image=${WAYPOINT_TEST_IMAGE:-hermes-waypoint-tests:0.23.3}
 project=${WAYPOINT_TEST_PROJECT:?unique run-owned project label required}
 name="${project}-tests"
@@ -55,7 +63,7 @@ trap 'exit 143' TERM
 docker run --rm --name "$name" --network none --label "$label" \
     --tmpfs /scratch:rw,mode=1777 \
     --mount "type=bind,src=$source_root,dst=/source,readonly" \
-    "${bundle_mount[@]}" \
+    "${bundle_mount[@]}" "${commit_env[@]}" \
     --workdir /source \
     --env PATH=/opt/runtime/bin:/opt/lint/bin:/usr/local/bin:/usr/bin:/bin \
     --env PYTHONPATH=/opt/hermes --env PYTHONDONTWRITEBYTECODE=1 \

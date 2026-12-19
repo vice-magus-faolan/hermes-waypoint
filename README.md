@@ -136,18 +136,21 @@ For multiple independent investigations in one profile, see [session participati
 
 ## Compatibility checks
 
-The compatibility suite uses Python 3.14 and unmodified Hermes at two fixed revisions. The floor is v0.23.3; these checks do not imply support for every other release.
+The compatibility suite uses Python 3.14 and unmodified Hermes at three fixed revisions. The floor is v0.23.3. These checks do not imply support for releases between or after the listed pins, including other 1.x releases.
 
 | CI job | Hermes tag | Expected commit |
 | --- | --- | --- |
 | `standalone-tests` | `v0.23.3` | `caafe5389ae585ef77387a962aee05b1bcf17029` |
-| `standalone-tests-current` | `v0.23.6` | `a6d60eda2aa6d0bf59189a79647ca8e35600a141` |
+| `current-pins (v0.23.6)` | `v0.23.6` | `a6d60eda2aa6d0bf59189a79647ca8e35600a141` |
+| `current-pins (v1.0.7)` | `v1.0.7` | `364f6582025d4c9c85690e1030924699f175b02d` |
 
-The [workflow](.github/workflows/tests.yml) tests GitHub's proposed merge result for a pull request and the pushed commit for a push to `main`. Both jobs use their pinned upstream `uv.lock` and run native validation, Doctor and the full product suite offline with a read-only committed source snapshot and disposable non-root state. The native suite covers install, enable, disable and scoped dispatch. It uses Hermes' executor with two selected sessions and an unselected session in one registration, and checks frozen managed-worker reads in fresh local processes. These tests do not contact a model or run a live gateway.
+The required `standalone-tests-current` check passes only when both `current-pins` legs succeed.
+
+The [workflow](.github/workflows/tests.yml) tests GitHub's proposed merge result for a pull request and the pushed commit for a push to `main`. Each pinned job uses its upstream `uv.lock` and runs native validation, Doctor and the full product suite offline with a read-only committed source snapshot and disposable non-root state. Before testing, the container checks that the imported Hermes checkout is at the expected commit and has no modified tracked files. The native suite covers install, enable, disable and scoped dispatch. It uses Hermes' executor with two selected sessions and an unselected session in one registration, and checks frozen managed-worker reads in fresh local processes. These tests do not contact a model or run a live gateway.
 
 Each job bundles a simulated lightweight `v0.1.0-alpha.5` tag pointing to the tested checkout in a separate local repository. In the container, the walkthrough runs the First mission shell blocks with only the Git URL replaced by the local fixture. The verifier checks both the SHA resolved by the shell and the installed Git HEAD against the independently supplied checkout SHA. It then checks tool registration in a fresh profile after install, enable and disable, and dispatches the documented append, page and detail calls through the native registry. Public HTTPS acceptance requires the published tag and a separate run of the unmodified install block. The walkthrough does not exercise a live gateway or model responses.
 
-On a Docker-capable contributor host, prepare a fresh owned directory for the committed snapshot and build both images.
+On a Docker-capable contributor host, prepare a fresh owned directory for the committed snapshot and build the images.
 
 ```sh
 umask 022
@@ -158,14 +161,22 @@ docker build -t hermes-waypoint-tests:0.23.3 - < tests/Dockerfile
 docker build -t hermes-waypoint-tests:0.23.6 \
   --build-arg HERMES_TAG=v0.23.6 \
   --build-arg HERMES_COMMIT=a6d60eda2aa6d0bf59189a79647ca8e35600a141 - < tests/Dockerfile
+docker build -t hermes-waypoint-tests:1.0.7 \
+  --build-arg HERMES_TAG=v1.0.7 \
+  --build-arg HERMES_COMMIT=364f6582025d4c9c85690e1030924699f175b02d - < tests/Dockerfile
 ```
 
-Run the verifier for each image. Choose a fresh project label per run and keep personal checkouts, live databases, homes and credentials outside the mount.
+Run the verifier for each image. Choose a fresh project label per run and keep personal checkouts, live databases, homes and credentials outside the mount. Setting `WAYPOINT_EXPECTED_HERMES_COMMIT` makes the run fail unless the image contains that Hermes commit.
 
 ```sh
 WAYPOINT_TEST_IMAGE=hermes-waypoint-tests:0.23.3 WAYPOINT_TEST_PROJECT=waypoint-floor-unique-run \
+  WAYPOINT_EXPECTED_HERMES_COMMIT=caafe5389ae585ef77387a962aee05b1bcf17029 \
   bash scripts/verify-docker.sh ../waypoint-test-source
 WAYPOINT_TEST_IMAGE=hermes-waypoint-tests:0.23.6 WAYPOINT_TEST_PROJECT=waypoint-current-unique-run \
+  WAYPOINT_EXPECTED_HERMES_COMMIT=a6d60eda2aa6d0bf59189a79647ca8e35600a141 \
+  bash scripts/verify-docker.sh ../waypoint-test-source
+WAYPOINT_TEST_IMAGE=hermes-waypoint-tests:1.0.7 WAYPOINT_TEST_PROJECT=waypoint-1-0-7-unique-run \
+  WAYPOINT_EXPECTED_HERMES_COMMIT=364f6582025d4c9c85690e1030924699f175b02d \
   bash scripts/verify-docker.sh ../waypoint-test-source
 ```
 

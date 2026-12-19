@@ -2,6 +2,19 @@
 # Network-denied runtime verification inside the disposable container.
 set -euo pipefail
 cd /source
+# Identify the runtime from the imported checkout itself, not the image name.
+hermes_root=$(python -c 'import pathlib, hermes_cli; print(pathlib.Path(hermes_cli.__file__).resolve().parents[1])')
+hermes_commit=$(git -C "$hermes_root" rev-parse HEAD)
+printf 'Hermes source: %s\nHermes commit: %s\n' "$hermes_root" "$hermes_commit"
+python --version
+if [[ -n $(git -C "$hermes_root" status --porcelain --untracked-files=no) ]]; then
+    printf 'Hermes checkout has modified tracked files.\n' >&2
+    exit 1
+fi
+if [[ -v WAYPOINT_EXPECTED_HERMES_COMMIT && $hermes_commit != "$WAYPOINT_EXPECTED_HERMES_COMMIT" ]]; then
+    printf 'Expected Hermes commit %s.\n' "$WAYPOINT_EXPECTED_HERMES_COMMIT" >&2
+    exit 1
+fi
 python -m hermes_cli.main --version
 python -m hermes_cli.main plugins validate /source
 python -m hermes_cli.main plugins doctor /source --ci
