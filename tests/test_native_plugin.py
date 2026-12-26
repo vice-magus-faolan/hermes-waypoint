@@ -1946,7 +1946,14 @@ def _probe_registered_tool(home, session_id, requests, mission_uri, *, unavailab
 
     def audit(event, args):
         if event == 'open' and args[0] in (config_path, os.fsencode(config_path)):
-            observed['config_opens'].append(args[1:])
+            # Name the caller, innermost first: the reader may be Hermes, not Waypoint.
+            frame, stack = sys._getframe(1), []
+            while frame is not None:
+                code = frame.f_code
+                if not code.co_filename.startswith('<frozen '):
+                    stack.append(f'{code.co_filename}:{frame.f_lineno} {code.co_name}')
+                frame = frame.f_back
+            observed['config_opens'].append(dict(mode=args[1], flags=args[2], stack=stack))
         if event == 'sqlite3.connect' and str(args[0]).partition('?')[0] == mission_uri:
             observed['mission_connections'] += 1
 
