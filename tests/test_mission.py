@@ -236,6 +236,116 @@ class MissionTests(unittest.TestCase):
                 self.store.append('timed', actor='actor-a', kind='assumption', text='late')
         self.assertEqual(self.store.page('timed')['total'], 0)
 
+    def changes(self, **fields):
+        return self.app.handle(dict(action='changes', mission='regression', **fields))
+
+    def test_changes_first_use_empty_delta_and_empty_mission(self):
+        empty = self.changes()
+        self.assertEqual((empty['checkpoint'], empty['changes'], empty['remaining']), ('start', [], 0))
+        first = self.add('evidence', 'First finding')
+        # A checkpoint from an empty mission must not skip what came next.
+        caught_up = self.changes(since=empty['checkpoint'])
+        self.assertEqual([item['id'] for item in caught_up['changes']], [first])
+        self.assertEqual(caught_up['checkpoint'], first)
+
+        latest = self.add('assumption', 'Second record')
+        before = self.path.read_bytes()
+        baseline = self.changes()
+        self.assertEqual((baseline['checkpoint'], baseline['changes'], baseline['recorded']), (latest, [], 2))
+        self.assertIn('not listed', baseline['notice'])
+        for _ in range(2):  # Reading is not a receipt and does not move anything.
+            delta = self.changes(since=latest)
+            self.assertEqual((delta['checkpoint'], delta['changes'], delta['remaining']), (latest, [], 0))
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_changes_rejects_invalid_and_foreign_checkpoints(self):
+        self.add('evidence', 'Local finding')
+        self.store.create('foreign', actor='operator', origin='other', goal='other', acceptance='other')
+        foreign = self.store.append('foreign', actor='other', kind='evidence', text='Foreign finding')
+        messages = set()
+        for since in ('', 'START', 'r_short', 'r_' + '0' * 32, foreign, 0, [], {}, 1_800_000_000.0):
+            with self.subTest(since=since), self.assertRaises(Refused) as refused:
+                self.changes(since=since)
+            messages.add(str(refused.exception))
+        # A foreign ID gets the same answer as one that exists nowhere.
+        self.assertEqual(len(messages), 1, messages)
+        for limit in (0, 21, True, '5'):
+            with self.subTest(limit=limit), self.assertRaisesRegex(Refused, 'limit'):
+                self.changes(since='start', limit=limit)
+        with self.assertRaisesRegex(ValueError, 'unknown request fields'):
+            self.changes(offset=1)
+
+    def test_changes_pagination_with_interleaved_appends(self):
+        self.add('evidence', 'Already read')
+        checkpoint = self.changes()['checkpoint']
+        # Equal timestamps cannot affect a cursor that follows append order.
+        with patch('board_store.time.time', return_value=time.time()):
+            expected = [self.add('assumption', f'Record {number}') for number in range(5)]
+            seen, remaining = [], []
+            while True:
+                page = self.changes(since=checkpoint, limit=2)
+                seen += [item['id'] for item in page['changes']]
+                remaining.append(page['remaining'])
+                checkpoint = page['checkpoint']
+                if len(expected) < 8:
+                    expected.append(self.add('assumption', f'Interleaved {len(expected)}'))
+                elif not page['remaining']:
+                    break
+        self.assertEqual(seen, expected)
+        self.assertEqual(remaining, [3, 2, 1, 0])
+
+    def test_changes_shows_corrections_to_older_claims_and_current_leads(self):
+        claim = self.add('assumption', 'Cache causes the failure')
+        old_lead = self.add('intent', 'Compare parser versions')
+        checkpoint = self.changes()['checkpoint']
+
+        failed = self.add('evidence', 'Disabling the cache did not help. ' + 'x' * 200, polarity='negative')
+        challenge = self.add('challenge', 'Cache claim looks wrong', refs=[claim, failed])
+        successor = self.add('supersession', 'Look at the parser instead', refs=[claim])
+        doubt = self.add('evidence', 'The cache was only partly disabled')
+        rebuttal = self.add('challenge', 'The test did not isolate the cache', refs=[challenge, doubt])
+        new_lead = self.add('intent', 'Bisect the parser')
+        self.store.reserve('regression', new_lead, actor='investigator')
+        status, before = self.store.status('regression'), self.path.read_bytes()
+
+        delta = self.changes(since=checkpoint)
+        items = {item['id']: item for item in delta['changes']}
+        self.assertEqual(list(items), [failed, challenge, successor, doubt, rebuttal, new_lead])
+        self.assertEqual((items[failed]['polarity'], items[failed]['text_omitted_chars']), ('negative', 74))
+        self.assertIn('method actually tested', items[failed]['reason'])
+        self.assertEqual(items[challenge]['refs'], [dict(id=claim, kind='assumption', before_checkpoint=True),
+                                                    dict(id=failed, kind='evidence', before_checkpoint=False)])
+        self.assertEqual(items[successor]['refs'], [dict(id=claim, kind='assumption', before_checkpoint=True)])
+        self.assertIn('not a verdict', items[challenge]['reason'])
+        self.assertEqual(items[challenge]['correction_links']['links'], [dict(id=rebuttal, kind='challenge')])
+        self.assertEqual(self.store.detail('regression', items[challenge]['refs'][0]['id'])['text'],
+                         'Cache causes the failure')
+        # Readiness is current state, not something that happened since the checkpoint.
+        self.assertNotIn('readiness', items[new_lead])
+        leads = delta['current_leads']
+        self.assertEqual([lead['id'] for lead in leads['items']], [old_lead, new_lead])
+        self.assertEqual([lead['readiness']['state'] for lead in leads['items']], ['available', 'held'])
+        # An older lead stays discoverable after everything has been read.
+        self.assertEqual(self.changes(since=delta['checkpoint'])['current_leads']['items'][0]['id'], old_lead)
+        self.assertEqual((self.store.status('regression'), self.path.read_bytes()), (status, before))
+
+    def test_changes_bounds_current_leads_and_stays_readable_when_stopped(self):
+        tried = self.add('intent', 'Already investigated')
+        self.add('evidence', 'Result', refs=[tried])
+        untried = [self.add('intent', f'Lead {number}') for number in range(6)]
+        self.store.pause('regression', actor='operator', reason='Review')
+        home = self.root / 'returning-reader'
+        home.mkdir()
+        result = self.cli(home, 'adaptive', '--action', 'changes', '--mission', 'regression',
+                          '--payload', json.dumps(dict(since='start', limit=1)))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        delta = json.loads(result.stdout)
+        self.assertEqual(([item['id'] for item in delta['changes']], delta['remaining']), ([tried], 7))
+        leads = delta['current_leads']
+        self.assertEqual([lead['id'] for lead in leads['items']], untried[:5])  # Untried leads come first.
+        self.assertEqual((leads['total'], leads['omitted'], leads['reason']), (7, 2, 'mission paused'))
+        self.assertEqual({lead['readiness']['state'] for lead in leads['items']}, {'unavailable'})
+
     def test_direct_managed_no_state_or_registered_schema(self):
         for mode in ('direct', 'managed'):
             home = self.root / mode

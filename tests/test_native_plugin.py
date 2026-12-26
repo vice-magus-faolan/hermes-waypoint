@@ -1104,12 +1104,14 @@ os._exit(0)
         return observed
 
     def assert_managed_session_denied(self, agent, record, *, error, **worker):
+        before = self.selection_snapshot()
         observed = self.managed_session_probe(
-            agent, dict(action='check', mission='shared'),
+            agent, dict(action='check', mission='shared'), dict(action='guide', mission='shared'),
             dict(action='detail', mission='shared', record_id=record), **worker)
         self.assertTrue(observed['registered'], observed)
-        self.assertEqual(observed['replies'], [dict(ok=False, error=error)] * 2)
+        self.assertEqual(observed['replies'], [dict(ok=False, error=error)] * 3)
         self.assertEqual(observed['mission_connections'], 0)
+        self.assertEqual(self.selection_snapshot(), before)
 
     def test_native_managed_worker_reads_frozen_selected_session(self):
         from hermes_cli.config import read_user_config_raw
@@ -1137,6 +1139,78 @@ os._exit(0)
         self.assertGreater(observed['mission_connections'], 0)  # Calibrate the denied-case observer.
         self.assertEqual(self.selection_snapshot(), before)
 
+    def test_native_managed_worker_discovers_evidence_from_mission_id(self):
+        _, store, _, agent = self.selected_session_fixture()
+        lead = store.append('shared', actor='owner-a', kind='intent', text='Bisect the parser')
+        finding = store.append('shared', actor='owner-a', kind='evidence', text='Parser 2 fails', refs=[lead])
+        store.reserve('shared', lead, actor='owner-a', ttl=300)
+        store.create('foreign', actor='owner-a', origin='fixture', goal='keep separate', acceptance='not disclosed')
+        store.append('foreign', actor='owner-a', kind='intent', text='foreign lead')
+        before = self.selection_snapshot()
+
+        # The worker is given the mission ID only; the detail IDs come from its own guide reply.
+        observed = self.managed_session_probe(agent, dict(action='guide', mission='shared', limit=1),
+                                              follow_guide=True)
+        guide, detail = observed['replies']
+        self.assertTrue(guide['ok'], guide)
+        item, = guide['result']['items']
+        self.assertEqual((item['id'], item['readiness']['state'], item['pointers']), (lead, 'held', [finding]))
+        self.assertTrue(detail['ok'], detail)
+        self.assertEqual([row['text'] for row in detail['result']['records']], ['Parser 2 fails'])
+
+        refused = [dict(action='changes'), dict(action='changes', since='start'), dict(action='page'),
+                   dict(action='status'), dict(action='export'),
+                   dict(action='append', kind='evidence', text='must not be saved'),
+                   dict(action='reserve', intent=lead),
+                   dict(action='finish', intent=lead, token='0' * 32, text='must not be saved')]
+        observed = self.managed_session_probe(agent, dict(action='guide', mission='foreign'),
+                                              *(dict(request, mission='shared') for request in refused))
+        self.assertEqual(observed['replies'], [dict(ok=False, error='session mission mismatch')]
+                         + [dict(ok=False, error='local config unverified')] * len(refused))
+        self.assertEqual(observed['mission_connections'], 0)
+        # Whole-file equality covers records, spent steps, holds and grants.
+        self.assertEqual(self.selection_snapshot(), before)
+
+    def test_native_managed_worker_refuses_rotated_and_forked_sessions(self):
+        persistence, _, record, agent = self.selected_session_fixture()
+        identity = 'missing, conflicting or stale Hermes session identity'
+        self.assert_managed_session_denied(agent, record, turn_origin='plugin_fork:fixture', error=identity)
+        # Positive control: the same selection still serves an ordinary worker.
+        observed = self.managed_session_probe(agent, dict(action='guide', mission='shared'))
+        self.assertTrue(observed['replies'][0]['ok'], observed)
+
+        persistence.sessions.end(agent.session_id, 'compression')
+        rotated = self.session_agent(persistence, 'waypoint-native-rotated-worker', parent_session_id=agent.session_id)
+        self.assert_managed_session_denied(agent, record, error=identity)
+        self.assert_managed_session_denied(rotated, record, error='no Waypoint selection for this session')
+
+    def test_session_checkpoint_carries_to_a_later_authorized_session(self):
+        persistence, store, _, earlier = self.selected_session_fixture()
+        claim = store.append('shared', actor='owner-a', kind='assumption', text='Cache causes the failure')
+        baseline = self.session_dispatch(earlier, 'changes')
+        self.assertTrue(baseline['ok'], baseline)
+        checkpoint = baseline['result']['checkpoint']
+        self.assertEqual(checkpoint, claim)
+        persistence.sessions.end(earlier.session_id, 'agent_close')
+        negative = store.append('shared', actor='owner-a', kind='evidence', text='Still fails', polarity='negative')
+        challenge = store.append('shared', actor='owner-a', kind='challenge', text='Claim disputed',
+                                 refs=[claim, negative])
+
+        later = self.session_agent(persistence, 'waypoint-native-later')
+        # Knowing a checkpoint is not permission to read the mission.
+        self.assertEqual(self.session_dispatch(later, 'changes', since=checkpoint),
+                         dict(ok=False, error='no Waypoint selection for this session'))
+        self.session_command(*self.selection_args(later, store.path, 'owner-a'), '--confirm')
+        before = self.selection_snapshot()
+        reply = self.session_dispatch(later, 'changes', since=checkpoint)
+        self.assertTrue(reply['ok'], reply)
+        self.assertEqual([item['id'] for item in reply['result']['changes']], [negative, challenge])
+        target = reply['result']['changes'][1]['refs'][0]
+        self.assertEqual(target, dict(id=claim, kind='assumption', before_checkpoint=True))
+        detail = self.session_dispatch(later, 'detail', record_id=target['id'])
+        self.assertEqual(detail['result']['correction_links']['links'], [dict(id=challenge, kind='challenge')])
+        self.assertEqual(self.selection_snapshot(), before)
+
     def test_native_managed_worker_refuses_unavailable_config_backend(self):
         _, _, record, agent = self.selected_session_fixture()
         self.assert_managed_session_denied(agent, record, unavailable_backend=True, error='local config unverified')
@@ -1161,7 +1235,8 @@ os._exit(0)
         # Same valid settings, selection and turn as the ordinary control. Ignore-only
         # can reach the registered handler; safe mode is stopped by native discovery.
         self.assert_managed_session_denied(agent, record, ignore_user_config=True, error='local config unverified')
-        safe = self.managed_session_probe(agent, dict(action='detail', mission='shared', record_id=record),
+        safe = self.managed_session_probe(agent, dict(action='guide', mission='shared'),
+                                          dict(action='detail', mission='shared', record_id=record),
                                           safe_mode=True, ignore_user_config=True)
         self.assertEqual(safe, dict(registered=False, replies=[], config_opens=[], mission_connections=0))
 
@@ -1846,7 +1921,7 @@ os._exit(0)
 
 
 def _managed_session_probe(config, session_id, turn_session, requests, mission_path,
-                           safe_mode=False, ignore_user_config=False, unavailable_backend=False):
+                           safe_mode=False, ignore_user_config=False, **probe):
     # Match the child's bootstrap order; no Hermes config, agent or plugin runtime
     # is imported by this module's top level before the native admission policy binds.
     from agent.managed_worker import bind_worker_policy
@@ -1861,11 +1936,11 @@ def _managed_session_probe(config, session_id, turn_session, requests, mission_p
     if turn_session is not None:
         scope = scope.for_turn(turn_session, 'fixture-turn', Fence(1, 1))
     with push_state(scope=scope):
-        return _probe_registered_tool(home, session_id, requests, Path(mission_path).as_uri(),
-                                      unavailable_backend=unavailable_backend)
+        return _probe_registered_tool(home, session_id, requests, Path(mission_path).as_uri(), **probe)
 
 
-def _probe_registered_tool(home, session_id, requests, mission_uri, *, unavailable_backend):
+def _probe_registered_tool(home, session_id, requests, mission_uri, *, unavailable_backend=False,
+                           turn_origin=None, follow_guide=False):
     observed = dict(registered=False, replies=[], config_opens=[], mission_connections=0)
     config_path = str(home / 'config.yaml')
 
@@ -1887,12 +1962,22 @@ def _probe_registered_tool(home, session_id, requests, mission_uri, *, unavailab
     if observed['registered']:
         with closing(open_persistence(profile_scope(home=home))) as persistence:
             agent = NativePluginTests.session_agent(persistence, session_id, create=False)
+
+            def invoke(request):
+                return json.loads(agent._invoke_tool('mission_knowledge', request, 'fixture-call'))
+
+            if turn_origin is not None:
+                from agent.plugin_session_fork import _TURN_ORIGIN
+                _TURN_ORIGIN.set(turn_origin)
             # Leave bootstrap and registration healthy; fault only the runtime lookup.
             backend = (patch.dict(os.environ, HERMES_CONFIG_BACKEND='waypoint-test-unavailable')
                        if unavailable_backend else nullcontext())
             with backend:
-                observed['replies'] = [json.loads(agent._invoke_tool('mission_knowledge', request, 'fixture-call'))
-                                       for request in requests]
+                observed['replies'] = [invoke(request) for request in requests]
+                if follow_guide and observed['replies'][-1]['ok']:
+                    item = observed['replies'][-1]['result']['items'][0]
+                    observed['replies'].append(invoke(dict(action='detail', mission=requests[-1]['mission'],
+                                                           record_ids=item['pointers'])))
     return observed
 
 
