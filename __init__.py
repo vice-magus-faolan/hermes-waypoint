@@ -137,6 +137,7 @@ def _register_tool(ctx, route, *, session_mode=False, invited_mission=None):
 
     scope_description = (
         "Only this Hermes session's operator-selected mission is available; ask the operator for its exact ID. "
+        "A local managed worker can use only check, guide and detail. "
         if session_mode else ""
     )
     schema = {
@@ -157,7 +158,10 @@ def _register_tool(ctx, route, *, session_mode=False, invited_mission=None):
             "to read full records. Page and detail show bounded direct challenge and supersession links. "
             "Returned intents include readiness on page and in scalar or ordered batch detail. "
             "Use guide for bounded evidence-linked investigation and collaboration openings; "
-            "follow its pointers with detail. It does not assign work or verify conclusions."
+            "follow its pointers with detail. It does not assign work or verify conclusions. "
+            "Use changes without since to get a checkpoint and keep it. Later, pass it as since to "
+            "list records appended after it, and repeat with each returned checkpoint until "
+            "remaining is 0. A checkpoint is a position, not permission to read a mission."
         ),
         "parameters": {
             "type": "object",
@@ -177,6 +181,9 @@ def _register_tool(ctx, route, *, session_mode=False, invited_mission=None):
                 "record_ids": {"type": "array", "items": {"type": "string"}, "minItems": 1,
                                "maxItems": MAX_DETAIL_IDS,
                                "description": "Distinct exact IDs from this mission for detail. Use alone. Results are in request order."},
+                "since": {"type": "string",
+                          "description": "For changes: a returned checkpoint, any exact record ID from this mission, "
+                                         "or start to list from the beginning."},
                 "offset": {"type": "integer", "minimum": 0, "maximum": 128},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 20},
             },

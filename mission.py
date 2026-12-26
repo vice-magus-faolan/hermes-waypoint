@@ -9,11 +9,11 @@ import sys
 # Direct mode must not create sibling-module bytecode or import a store.
 sys.dont_write_bytecode = True
 
-ACTIONS = ("append", "page", "detail", "status", "export", "reserve", "finish", "guide")
+ACTIONS = ("append", "page", "detail", "status", "export", "reserve", "finish", "guide", "changes")
 FIELDS = {
     "append": {"kind", "text", "refs", "polarity", "native_task"},
     "page": {"offset", "limit", "kind"}, "detail": {"record_id", "record_ids"},
-    "guide": {"offset", "limit"},
+    "guide": {"offset", "limit"}, "changes": {"since", "limit"},
     "status": set(), "export": set(), "reserve": {"intent", "ttl"},
     "finish": {"intent", "token", "text", "polarity", "refs"},
 }
