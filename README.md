@@ -124,6 +124,12 @@ Type `exit` to return to your original shell. Evidence remains available through
 
 In a selected mission, call `mission_knowledge` with `{"action":"guide","mission":"parser-investigation"}` to find leads, challenges, negative observations and held work. Follow each item's `pointers` with `detail`; use `next_offset` to inspect omitted items. Corrections are not verdicts: inspect their scope and evidence. Negative observations concern the method actually tested. Coordinate on held work rather than duplicating it. Guide reads are bounded, remain available when a mission is stopped, and do not reserve or assign work.
 
+### Catch up later
+
+*In the current source, not in the published alpha.5 that the quickstart installs.*
+
+Before you stop, call `mission_knowledge` with `{"action":"changes","mission":"parser-investigation"}` and keep the returned `checkpoint` with your handoff notes. In a later authorized session, send it back as `since`, for example `{"action":"changes","mission":"parser-investigation","since":"r_..."}`. You get the findings, failed approaches, challenges and supersessions recorded since then, with the IDs of the older claims they refer to. `current_leads` separately shows leads as they stand now. See [catch up since a checkpoint](OPERATIONS.md#catch-up-since-a-checkpoint) for paging and what is not tracked.
+
 ## Limits
 
 - Actor labels attribute records; they do not authenticate users or grant or restrict access. Rely on filesystem permissions, and share only with trusted participants. Waypoint does not isolate hostile users or provide tamper-evident history. Anyone with filesystem write access can modify the store.
@@ -136,15 +142,17 @@ For multiple independent investigations in one profile, see [session participati
 
 ## Compatibility checks
 
-The compatibility suite uses Python 3.14 and unmodified Hermes at three fixed revisions. The floor is v0.23.3. These checks do not imply support for releases between or after the listed pins, including other 1.x releases.
+The compatibility suite uses Python 3.14 and unmodified Hermes at five fixed revisions. The floor is v0.23.3. These checks do not imply support for releases between or after the listed pins, including other 1.x releases.
 
 | CI job | Hermes tag | Expected commit |
 | --- | --- | --- |
 | `standalone-tests` | `v0.23.3` | `caafe5389ae585ef77387a962aee05b1bcf17029` |
 | `current-pins (v0.23.6)` | `v0.23.6` | `a6d60eda2aa6d0bf59189a79647ca8e35600a141` |
 | `current-pins (v1.0.7)` | `v1.0.7` | `364f6582025d4c9c85690e1030924699f175b02d` |
+| `current-pins (v1.0.8)` | `v1.0.8` | `a6a705983d77be85fa50121eb5f7768f4f6c321d` |
+| `current-pins (v1.1.1)` | `v1.1.1` | `4f19896848cf7d09d934ec99c12f1c2e6c7de6ec` |
 
-The required `standalone-tests-current` check passes only when both `current-pins` legs succeed.
+The required `standalone-tests-current` check passes only when every `current-pins` leg succeeds.
 
 The [workflow](.github/workflows/tests.yml) tests GitHub's proposed merge result for a pull request and the pushed commit for a push to `main`. Each pinned job uses its upstream `uv.lock` and runs native validation, Doctor and the full product suite offline with a read-only committed source snapshot and disposable non-root state. Before testing, the container checks that the imported Hermes checkout is at the expected commit and has no modified tracked files. The native suite covers install, enable, disable and scoped dispatch. It uses Hermes' executor with two selected sessions and an unselected session in one registration, and checks frozen managed-worker reads in fresh local processes. These tests do not contact a model or run a live gateway.
 
@@ -164,6 +172,12 @@ docker build -t hermes-waypoint-tests:0.23.6 \
 docker build -t hermes-waypoint-tests:1.0.7 \
   --build-arg HERMES_TAG=v1.0.7 \
   --build-arg HERMES_COMMIT=364f6582025d4c9c85690e1030924699f175b02d - < tests/Dockerfile
+docker build -t hermes-waypoint-tests:1.0.8 \
+  --build-arg HERMES_TAG=v1.0.8 \
+  --build-arg HERMES_COMMIT=a6a705983d77be85fa50121eb5f7768f4f6c321d - < tests/Dockerfile
+docker build -t hermes-waypoint-tests:1.1.1 \
+  --build-arg HERMES_TAG=v1.1.1 \
+  --build-arg HERMES_COMMIT=4f19896848cf7d09d934ec99c12f1c2e6c7de6ec - < tests/Dockerfile
 ```
 
 Run the verifier for each image. Choose a fresh project label per run and keep personal checkouts, live databases, homes and credentials outside the mount. Setting `WAYPOINT_EXPECTED_HERMES_COMMIT` makes the run fail unless the image contains that Hermes commit.
@@ -177,6 +191,12 @@ WAYPOINT_TEST_IMAGE=hermes-waypoint-tests:0.23.6 WAYPOINT_TEST_PROJECT=waypoint-
   bash scripts/verify-docker.sh ../waypoint-test-source
 WAYPOINT_TEST_IMAGE=hermes-waypoint-tests:1.0.7 WAYPOINT_TEST_PROJECT=waypoint-1-0-7-unique-run \
   WAYPOINT_EXPECTED_HERMES_COMMIT=364f6582025d4c9c85690e1030924699f175b02d \
+  bash scripts/verify-docker.sh ../waypoint-test-source
+WAYPOINT_TEST_IMAGE=hermes-waypoint-tests:1.0.8 WAYPOINT_TEST_PROJECT=waypoint-1-0-8-unique-run \
+  WAYPOINT_EXPECTED_HERMES_COMMIT=a6a705983d77be85fa50121eb5f7768f4f6c321d \
+  bash scripts/verify-docker.sh ../waypoint-test-source
+WAYPOINT_TEST_IMAGE=hermes-waypoint-tests:1.1.1 WAYPOINT_TEST_PROJECT=waypoint-1-1-1-unique-run \
+  WAYPOINT_EXPECTED_HERMES_COMMIT=4f19896848cf7d09d934ec99c12f1c2e6c7de6ec \
   bash scripts/verify-docker.sh ../waypoint-test-source
 ```
 

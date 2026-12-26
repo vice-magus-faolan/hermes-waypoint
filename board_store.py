@@ -27,6 +27,22 @@ NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}\Z")
 REF_RE = re.compile(r"r_[a-f0-9]{32}\Z")
 REF_ERROR = ("refs must contain exact existing Waypoint record IDs from this mission. "
              "Put URLs and artifact paths in text.")
+CHECKPOINT_START = "start"  # Bookmark before the first record, including in an empty mission.
+CHECKPOINT_ERROR = ("since must be a checkpoint returned by changes or an exact record ID from this mission. "
+                    "Use 'start' to list from the beginning.")
+CHANGES_NOTICE = ("changes lists records in append order; links and challenges are not verdicts. "
+                  "current_leads is a snapshot taken now, not something that changed. "
+                  "Pauses, grants and reservations are not listed as changes. Use guide for other leads.")
+MAX_CURRENT_LEADS = 5
+INSPECT_REASONS = {
+    "intent": "Inspect this proposed investigation and its linked evidence before acting.",
+    "challenge": "Inspect this challenge and its evidence; a reference is not a verdict.",
+    "supersession": "Inspect what changed; citation-only and material changes are not classified.",
+    "hint": "Inspect this operator hint in the context of the mission goal.",
+    "evidence": "Inspect this observation and its scope before repeating a method.",
+    "fact": "Inspect this recorded fact and its linked corrections, not a settled verdict.",
+    "assumption": "Inspect this assumption and its linked corrections.",
+}
 TASK_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}/t_[a-f0-9]{8,32}\Z")
 SCHEMA = """
 CREATE TABLE missions (
@@ -420,31 +436,89 @@ class Store:
                     'notice': 'Recorded links are not verdicts. Inspect correction scope and evidence; '
                               'negative evidence only rules out the method actually tested.'}
 
+    def changes(self, mission, *, since=None, limit=20):
+        """List records appended after a bookmark, apart from the current leads.
+
+        Records are append-only, so an ID keeps its position while peers write.
+        Nothing is stored about the reader: the caller keeps the checkpoint.
+        """
+        integer(limit, 1, 20, "limit")
+        with self._db() as db:
+            current = self._mission(db, mission)
+            newest = db.execute("SELECT id, seq FROM records WHERE mission=? ORDER BY seq DESC LIMIT 1",
+                                (mission,)).fetchone()
+            newest_id, last = (newest["id"], newest["seq"]) if newest else (CHECKPOINT_START, -1)
+            if since is None:
+                since, after = newest_id, last
+                notice = ("Checkpoint only: existing records are not listed as changes. Use guide or page to "
+                          "read them, or since='start' to list them all. ")
+            else:
+                after = self._checkpoint_position(db, mission, since)
+                notice = ""
+            rows = db.execute("SELECT id FROM records WHERE mission=? AND seq>? ORDER BY seq LIMIT ?",
+                              (mission, after, limit)).fetchall()
+            records = [self._record(db, mission, row["id"]) for row in rows]
+            self._add_correction_links(db, mission, records)
+            reached = records[-1]["seq"] if records else after
+            return {"checkpoint": records[-1]["id"] if records else since,
+                    "changes": [self._change_item(db, mission, record, after) for record in records],
+                    "remaining": last - reached, "recorded": last + 1,
+                    "current_leads": self._current_leads(db, current, time.time()),
+                    "notice": notice + CHANGES_NOTICE}
+
     @staticmethod
-    def _guide_item(record):
+    def _checkpoint_position(db, mission, since):
+        if since == CHECKPOINT_START:
+            return -1
+        require(isinstance(since, str) and REF_RE.fullmatch(since), CHECKPOINT_ERROR)
+        row = db.execute("SELECT seq FROM records WHERE mission=? AND id=?", (mission, since)).fetchone()
+        require(row is not None, CHECKPOINT_ERROR)
+        return row["seq"]
+
+    def _change_item(self, db, mission, record, after):
+        item = self._preview(record)
+        item["created"] = record["created"]
+        targets = [self._record(db, mission, ref) for ref in record["refs"]]
+        item["refs"] = [{"id": target["id"], "kind": target["kind"], "before_checkpoint": target["seq"] <= after}
+                        for target in targets]
+        item["correction_links"] = record["correction_links"]
+        return item
+
+    def _current_leads(self, db, mission, now):
+        """Snapshot of recorded intents. Waypoint has no resolved state to filter on."""
+        rows = db.execute("SELECT id FROM records WHERE mission=? AND kind='intent' ORDER BY seq", (mission["id"],))
+        records = [self._record(db, mission["id"], row["id"]) for row in rows]
+        self._add_correction_links(db, mission["id"], records)
+        self._add_intent_readiness(db, mission, now, records)
+        # Stable sort: leads with no filed attempt or linked evidence first, then oldest.
+        records.sort(key=lambda record: bool(record["readiness"]["filed_attempts"]
+                                             or record["readiness"]["evidence_links"]["total"]))
+        shown = records[:MAX_CURRENT_LEADS]
+        return {"as_of": now, "reason": self._mutation_denial(mission, now),
+                "items": [self._guide_item(record) for record in shown],
+                "total": len(records), "omitted": len(records) - len(shown)}
+
+    @staticmethod
+    def _preview(record):
         kind = record['kind']
-        reasons = {
-            'intent': 'Inspect this proposed investigation and its linked evidence before acting.',
-            'challenge': 'Inspect this challenge and its evidence; a reference is not a verdict.',
-            'supersession': 'Inspect what changed; citation-only and material changes are not classified.',
-            'hint': 'Inspect this operator hint in the context of the mission goal.',
-            'evidence': 'Inspect this observation and its scope before repeating a method.',
-            'fact': 'Inspect this recorded fact and its linked corrections, not a settled verdict.',
-            'assumption': 'Inspect this assumption and its linked corrections.',
-        }
-        pointers = list(record['refs'])
-        links = record['correction_links']
-        pointers.extend(link['id'] for link in links['links'])
         item = {'id': record['id'], 'kind': kind, 'author': record['author'],
                 'text': record['text'][:160], 'text_omitted_chars': max(0, len(record['text']) - 160),
-                'reason': reasons[kind], 'pointers': list(dict.fromkeys(pointers)),
-                'corrections_omitted': links['omitted']}
+                'reason': INSPECT_REASONS[kind]}
         if kind == 'evidence':
             item['polarity'] = record['polarity']
             if record['polarity'] == 'negative':
                 item['reason'] = 'Inspect this negative observation and the method actually tested before repeating it.'
-            else:
-                item['reason'] = 'Inspect this observation and linked corrections; links are not verdicts.'
+        return item
+
+    def _guide_item(self, record):
+        kind = record['kind']
+        pointers = list(record['refs'])
+        links = record['correction_links']
+        pointers.extend(link['id'] for link in links['links'])
+        item = self._preview(record)
+        item.update(pointers=list(dict.fromkeys(pointers)), corrections_omitted=links['omitted'])
+        if kind == 'evidence' and record['polarity'] != 'negative':
+            item['reason'] = 'Inspect this observation and linked corrections; links are not verdicts.'
         if kind == 'intent':
             readiness = record['readiness']
             item['readiness'] = readiness
