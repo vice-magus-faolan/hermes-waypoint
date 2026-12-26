@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager, nullcontext, redirect_stdout
 from dataclasses import replace
 import hashlib
+from importlib import import_module
 from inspect import getclosurevars
 from io import StringIO
 import json
@@ -27,6 +28,130 @@ from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# Stock Hermes v1.1.1 reads its own command allowlist from the live config once,
+# when an ordinary frozen worker first imports approval/gate.py. Waypoint neither
+# causes nor can prevent it. This is the call chain observed on that exact commit,
+# innermost first. Any other open, on any release, fails the managed-worker tests.
+ALLOWLIST_READ_COMMIT = '4f19896848cf7d09d934ec99c12f1c2e6c7de6ec'
+ALLOWLIST_READ = (
+    ('hermes_cli/config_backend.py', 293, 'read_path'),
+    ('hermes_cli/config_backend.py', 331, 'read_user_doc'),
+    ('hermes_cli/config_backend.py', 537, 'read_config_doc'),
+    ('hermes_cli/config_strict_read.py', 60, 'require_readable_strict_config'),
+    ('approval/gate.py', 677, '_worker_live_config'),
+    ('approval/gate.py', 693, '_read_permanent_allowlist'),
+    ('approval/gate.py', 719, 'load_permanent_allowlist'),
+    ('approval/gate.py', 2000, '<module>'),
+    ('tools/browser_use_cli.py', 45, '<module>'),
+)
+ALLOWLIST_IMPORT = (
+    ('tools/registry.py', 144, 'discover_builtin_tools'),
+    ('tools/schemas.py', 32, '<module>'),
+    ('run_agent.py', 104, '<module>'),
+)
+IMPORT_MACHINERY = {'<frozen importlib._bootstrap>', '<frozen importlib._bootstrap_external>'}
+
+
+def allowlist_read_stack(hermes_root):
+    """The complete accepted stack. None marks a line number the Hermes commit does not fix."""
+    harness = str(Path(__file__).resolve())
+    return [*((str(hermes_root / file), line, name) for file, line, name in ALLOWLIST_READ),
+            (import_module.__code__.co_filename, None, 'import_module'),
+            *((str(hermes_root / file), line, name) for file, line, name in ALLOWLIST_IMPORT),
+            *((harness, None, name) for name in
+              ('session_agent', '_probe_registered_tool', '_managed_session_probe', '<module>'))]
+
+
+def is_allowlist_read(opened, hermes_root):
+    expected = allowlist_read_stack(hermes_root)
+    return ((opened['phase'], opened['mode'], opened['flags']) == ('bootstrap', 'r', os.O_RDONLY | os.O_CLOEXEC)
+            and len(opened['stack']) == len(expected)
+            and all((file, name) == (known_file, known_name) and known_line in (None, line)
+                    for (file, line, name), (known_file, known_line, known_name) in zip(opened['stack'], expected)))
+
+
+def unexpected_config_opens(opens, *, hermes_root, hermes_commit, restricted):
+    accepted = (len(opens) == 1 and not restricted and hermes_commit == ALLOWLIST_READ_COMMIT
+                and is_allowlist_read(opens[0], hermes_root))
+    return [] if accepted else opens
+
+
+def stock_commit(root):
+    """Return the checkout's commit, or None unless its tracked files are verifiably unmodified."""
+    def git(*args):
+        return subprocess.check_output(['git', '--no-optional-locks', '-C', str(root), *args],
+                                       stderr=subprocess.DEVNULL, text=True).strip()
+    try:
+        return None if git('status', '--porcelain', '--untracked-files=no') else git('rev-parse', 'HEAD')
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+class ConfigOpenExceptionTests(unittest.TestCase):
+    hermes = Path('/stock/hermes')
+
+    def allowlist_read(self, **changes):
+        stack = [[file, line or 1, name] for file, line, name in allowlist_read_stack(self.hermes)]
+        return dict(phase='bootstrap', mode='r', flags=os.O_RDONLY | os.O_CLOEXEC, stack=stack) | changes
+
+    def assert_refused(self, *opens, commit=ALLOWLIST_READ_COMMIT, restricted=False):
+        opens = list(opens)
+        self.assertEqual(unexpected_config_opens(opens, hermes_root=self.hermes, hermes_commit=commit,
+                                                 restricted=restricted), opens)
+
+    def test_only_one_stock_allowlist_read_is_accepted(self):
+        read = self.allowlist_read()
+        for opens in ([], [read]):
+            self.assertEqual(unexpected_config_opens(opens, hermes_root=self.hermes, restricted=False,
+                                                     hermes_commit=ALLOWLIST_READ_COMMIT), [])
+        self.assert_refused(read, read)
+        self.assert_refused(read, self.allowlist_read(phase='dispatch'))
+        self.assert_refused(read, restricted=True)
+        for commit in (None, '', ALLOWLIST_READ_COMMIT[:12], 'a6a705983d77be85fa50121eb5f7768f4f6c321d'):
+            with self.subTest(commit=commit):
+                self.assert_refused(read, commit=commit)
+
+    def test_other_phases_and_write_capable_opens_are_refused(self):
+        for changes in (dict(phase='discovery'), dict(phase='dispatch'), dict(phase=None),
+                        dict(mode='r+', flags=os.O_RDWR | os.O_CLOEXEC),
+                        dict(mode='w', flags=os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC),
+                        dict(flags=os.O_RDWR | os.O_CLOEXEC), dict(flags=os.O_CREAT | os.O_CLOEXEC),
+                        dict(mode='r+'), dict(mode=None)):
+            with self.subTest(**changes):
+                self.assert_refused(self.allowlist_read(**changes))
+
+    def test_other_callers_are_refused(self):
+        stack = self.allowlist_read()['stack']
+        product = ['/home/plugins/hermes-waypoint/guided.py', 82, 'read_settings']
+        for index, (file, line, name) in enumerate(stack):
+            before, after = stack[:index], stack[index + 1:]
+            changed = dict(missing=[], other_file=[[f'/copy{file}', line, name]],
+                           other_function=[[file, line, f'{name}_other']],
+                           waypoint_caller=[product, [file, line, name]])
+            if file.startswith(f'{self.hermes}/'):
+                changed['other_line'] = [[file, line + 1, name]]
+            for change, frames in changed.items():
+                with self.subTest(change=change, frame=name, index=index):
+                    self.assert_refused(self.allowlist_read(stack=[*before, *frames, *after]))
+        self.assert_refused(self.allowlist_read(stack=[*stack, product]))
+        self.assert_refused(self.allowlist_read(stack=[product, *stack[-4:]]))
+        self.assert_refused(self.allowlist_read(stack=[]))
+
+    def test_only_an_unmodified_checkout_identifies_its_commit(self):
+        with tempfile.TemporaryDirectory(prefix='waypoint-stock-') as temporary:
+            root = Path(temporary)
+            self.assertIsNone(stock_commit(root / 'missing'))
+            self.assertIsNone(stock_commit(root))
+            tracked = root / 'tracked'
+            tracked.write_text('stock', encoding='utf-8')
+            git = ['git', '-C', str(root), '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid']
+            for command in (['init', '-q'], ['add', 'tracked'], ['commit', '-q', '-m', 'stock']):
+                subprocess.run([*git, *command], check=True, capture_output=True)
+            head = subprocess.check_output([*git, 'rev-parse', 'HEAD'], text=True).strip()
+            self.assertEqual(stock_commit(root), head)
+            tracked.write_text('modified', encoding='utf-8')
+            self.assertIsNone(stock_commit(root))
 
 
 @unittest.skipUnless(os.environ.get('WAYPOINT_NATIVE_TEST') == '1',
@@ -1090,6 +1215,20 @@ os._exit(0)
         return persistence, store, record, agent
 
     def managed_session_probe(self, agent, *requests, frozen=None, **worker):
+        observed = self.run_managed_session_probe(agent, *requests, frozen=frozen, **worker)
+        # Identify the runtime only when there is an open to judge; none is always fine.
+        root = self.hermes_root()
+        commit = stock_commit(root) if observed['config_opens'] else None
+        restricted = bool(worker.get('safe_mode') or worker.get('ignore_user_config'))
+        self.assertEqual(unexpected_config_opens(observed['config_opens'], hermes_root=root, hermes_commit=commit,
+                                                 restricted=restricted), [], observed)
+        return observed
+
+    def hermes_root(self):
+        import hermes_cli
+        return Path(hermes_cli.__file__).resolve().parents[1]
+
+    def run_managed_session_probe(self, agent, *requests, frozen=None, **worker):
         from hermes_cli.config import read_user_config_raw
 
         payload = dict(config=read_user_config_raw() if frozen is None else frozen,
@@ -1099,9 +1238,26 @@ os._exit(0)
                                 input=json.dumps(payload), env=dict(os.environ, HERMES_HOME=str(self.home)),
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
-        observed = json.loads(result.stdout)
-        self.assertEqual(observed['config_opens'], [], observed)
-        return observed
+        return json.loads(result.stdout)
+
+    def test_native_managed_worker_audit_catches_waypoint_config_reads(self):
+        *_, agent = self.selected_session_fixture()
+        # Fault this fixture's Waypoint copy, not Hermes: read the live config on load and on dispatch.
+        plugin, config = self.home / 'plugins/hermes-waypoint/__init__.py', str(self.home / 'config.yaml')
+        with plugin.open('a', encoding='utf-8') as stream:
+            stream.write(f'\n\nopen({config!r}).close()\nserve = _run\n\n\n'
+                         f'def _run(app, params):\n    open({config!r}).close()\n    return serve(app, params)\n')
+        observed = self.run_managed_session_probe(agent, dict(action='check', mission='shared'))
+        self.assertEqual(observed['replies'], [dict(ok=True, result=dict(state='readable', writable=True))])
+        opens = observed['config_opens']
+        product = [opened for opened in opens if opened['stack'][0][0] == str(plugin)]
+        self.assertEqual([(opened['phase'], opened['stack'][0][2]) for opened in product],
+                         [('discovery', '<module>'), ('dispatch', '_run')], observed)
+        # Only import machinery is left out of a recorded stack.
+        self.assertTrue(all(Path(file).is_file() for opened in opens for file, _, _ in opened['stack']), observed)
+        for refused in (opens, *([opened] for opened in product)):
+            self.assertEqual(unexpected_config_opens(refused, hermes_root=self.hermes_root(), restricted=False,
+                                                     hermes_commit=ALLOWLIST_READ_COMMIT), refused)
 
     def assert_managed_session_denied(self, agent, record, *, error, **worker):
         before = self.selection_snapshot()
@@ -1943,6 +2099,7 @@ def _probe_registered_tool(home, session_id, requests, mission_uri, *, unavailab
                            turn_origin=None, follow_guide=False):
     observed = dict(registered=False, replies=[], config_opens=[], mission_connections=0)
     config_path = str(home / 'config.yaml')
+    phase = 'discovery'
 
     def audit(event, args):
         if event == 'open' and args[0] in (config_path, os.fsencode(config_path)):
@@ -1950,10 +2107,10 @@ def _probe_registered_tool(home, session_id, requests, mission_uri, *, unavailab
             frame, stack = sys._getframe(1), []
             while frame is not None:
                 code = frame.f_code
-                if not code.co_filename.startswith('<frozen '):
-                    stack.append(f'{code.co_filename}:{frame.f_lineno} {code.co_name}')
+                if code.co_filename not in IMPORT_MACHINERY:
+                    stack.append((code.co_filename, frame.f_lineno, code.co_name))
                 frame = frame.f_back
-            observed['config_opens'].append(dict(mode=args[1], flags=args[2], stack=stack))
+            observed['config_opens'].append(dict(phase=phase, mode=args[1], flags=args[2], stack=stack))
         if event == 'sqlite3.connect' and str(args[0]).partition('?')[0] == mission_uri:
             observed['mission_connections'] += 1
 
@@ -1968,7 +2125,9 @@ def _probe_registered_tool(home, session_id, requests, mission_uri, *, unavailab
     observed['registered'] = registry.get_entry('mission_knowledge', scope=str(home)) is not None
     if observed['registered']:
         with closing(open_persistence(profile_scope(home=home))) as persistence:
+            phase = 'bootstrap'
             agent = NativePluginTests.session_agent(persistence, session_id, create=False)
+            phase = 'dispatch'
 
             def invoke(request):
                 return json.loads(agent._invoke_tool('mission_knowledge', request, 'fixture-call'))
