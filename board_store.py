@@ -34,6 +34,7 @@ CHANGES_NOTICE = ("changes lists records in append order; links and challenges a
                   "current_leads is a snapshot taken now, not something that changed. "
                   "Pauses, grants and reservations are not listed as changes. Use guide for other leads.")
 MAX_CURRENT_LEADS = 5
+MAX_UNLISTED_LINKS = 20
 INSPECT_REASONS = {
     "intent": "Inspect this proposed investigation and its linked evidence before acting.",
     "challenge": "Inspect this challenge and its evidence; a reference is not a verdict.",
@@ -433,8 +434,22 @@ class Store:
                     'items': selected, 'total': len(items), 'offset': offset,
                     'omitted': len(items) - len(selected),
                     'next_offset': following if following < len(items) else None,
+                    'unlisted': self._unlisted(records, items),
                     'notice': 'Recorded links are not verdicts. Inspect correction scope and evidence; '
-                              'negative evidence only rules out the method actually tested.'}
+                              'negative evidence only rules out the method actually tested. '
+                              'No item on any page lists or points to the unlisted records; read them with detail.'}
+
+    @staticmethod
+    def _unlisted(records, items):
+        """Name records the whole guide leaves out, so few or no items cannot pass for an empty mission."""
+        reachable = {item['id'] for item in items}
+        for item in items:
+            reachable.update(item['pointers'])
+        left_out = [record for record in reversed(records) if record['id'] not in reachable]
+        links = [{'id': record['id'], 'kind': record['kind']}
+                 | ({'polarity': record['polarity']} if record['kind'] == 'evidence' else {})
+                 for record in left_out[:MAX_UNLISTED_LINKS]]
+        return {'links': links, 'total': len(left_out), 'omitted': len(left_out) - len(links)}
 
     def changes(self, mission, *, since=None, limit=20):
         """List records appended after a bookmark, apart from the current leads.

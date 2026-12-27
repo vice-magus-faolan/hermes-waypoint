@@ -6,6 +6,7 @@ These changes are in the current source only. The published alpha.5 tag does not
 
 - **Catch up since a checkpoint.** The read-only `changes` action returns a checkpoint to keep, then lists records appended after it, including corrections to older claims. See [Operations](OPERATIONS.md#catch-up-since-a-checkpoint).
 - **Discovery for local managed workers.** A selected ordinary local managed worker can also call `guide`, so it can find evidence from the mission ID alone. It still cannot write, reserve, or use `changes`, `page`, `status` or `export`.
+- **Handoffs from a mission ID.** `guide` now has an `unlisted` field naming records that no guide item lists or points to, so a selected managed worker can find an unlinked finding and tell it from an empty mission. It names up to 20 IDs and counts the rest. The bundled skill has a short read-only pickup and handoff procedure. See [Operations](OPERATIONS.md#find-evidence-with-the-guide).
 - **Compatibility checks.** The offline suite also targets Hermes v1.0.7, v1.0.8 and v1.1.1.
 
 ## Changes since alpha.4

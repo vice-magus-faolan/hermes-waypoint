@@ -75,6 +75,10 @@ Waypoint uses the native physical session ID and verifies its conversation metad
 
 In a selected mission, call `mission_knowledge(action="guide", mission="MISSION_ID")`. Follow item `pointers` with `detail`, and use `next_offset` when results are omitted. The guide is read-only and remains available on stopped missions; it does not assign or reserve work. Corrections are links, not verdicts, and negative observations apply to the method tested. Coordinate with the holder of an active intent.
 
+`unlisted` names records that no guide item, on any page, lists or points to. Typical examples are a positive finding nobody linked to a lead, or evidence beyond the four links shown on an intent. It gives up to 20 IDs, newest first, with each record's `kind` and evidence `polarity`, plus exact `total` and `omitted` counts. Read those IDs with `detail`. With no items, `unlisted.total` tells an empty mission (0) from one whose findings are unlinked. If `omitted` is above 0, use `page`, or ask the evidence owner for IDs if the session cannot use `page`. Releases without this field do not report what the guide left out. Each call reads the store at that moment, so start again if `total` or `unlisted.total` changes while you page.
+
+To brief someone new, follow [Pick up or hand off from a mission ID](skills/adaptive-exploration/SKILL.md#pick-up-or-hand-off-from-a-mission-id) in the bundled skill. It works with only `check`, `guide` and `detail`.
+
 ## Catch up since a checkpoint
 
 `changes` is in the current source, not in the published alpha.5. It lets a returning investigator see what was recorded since they last looked. Managed workers with frozen settings cannot use it.
