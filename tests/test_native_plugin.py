@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager, nullcontext, redirect_stdout
 from dataclasses import replace
 import hashlib
+from importlib import import_module
 from inspect import getclosurevars
 from io import StringIO
 import json
@@ -27,6 +28,130 @@ from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# Stock Hermes v1.1.1 reads its own command allowlist from the live config once,
+# when an ordinary frozen worker first imports approval/gate.py. Waypoint neither
+# causes nor can prevent it. This is the call chain observed on that exact commit,
+# innermost first. Any other open, on any release, fails the managed-worker tests.
+ALLOWLIST_READ_COMMIT = '4f19896848cf7d09d934ec99c12f1c2e6c7de6ec'
+ALLOWLIST_READ = (
+    ('hermes_cli/config_backend.py', 293, 'read_path'),
+    ('hermes_cli/config_backend.py', 331, 'read_user_doc'),
+    ('hermes_cli/config_backend.py', 537, 'read_config_doc'),
+    ('hermes_cli/config_strict_read.py', 60, 'require_readable_strict_config'),
+    ('approval/gate.py', 677, '_worker_live_config'),
+    ('approval/gate.py', 693, '_read_permanent_allowlist'),
+    ('approval/gate.py', 719, 'load_permanent_allowlist'),
+    ('approval/gate.py', 2000, '<module>'),
+    ('tools/browser_use_cli.py', 45, '<module>'),
+)
+ALLOWLIST_IMPORT = (
+    ('tools/registry.py', 144, 'discover_builtin_tools'),
+    ('tools/schemas.py', 32, '<module>'),
+    ('run_agent.py', 104, '<module>'),
+)
+IMPORT_MACHINERY = {'<frozen importlib._bootstrap>', '<frozen importlib._bootstrap_external>'}
+
+
+def allowlist_read_stack(hermes_root):
+    """The complete accepted stack. None marks a line number the Hermes commit does not fix."""
+    harness = str(Path(__file__).resolve())
+    return [*((str(hermes_root / file), line, name) for file, line, name in ALLOWLIST_READ),
+            (import_module.__code__.co_filename, None, 'import_module'),
+            *((str(hermes_root / file), line, name) for file, line, name in ALLOWLIST_IMPORT),
+            *((harness, None, name) for name in
+              ('session_agent', '_probe_registered_tool', '_managed_session_probe', '<module>'))]
+
+
+def is_allowlist_read(opened, hermes_root):
+    expected = allowlist_read_stack(hermes_root)
+    return ((opened['phase'], opened['mode'], opened['flags']) == ('bootstrap', 'r', os.O_RDONLY | os.O_CLOEXEC)
+            and len(opened['stack']) == len(expected)
+            and all((file, name) == (known_file, known_name) and known_line in (None, line)
+                    for (file, line, name), (known_file, known_line, known_name) in zip(opened['stack'], expected)))
+
+
+def unexpected_config_opens(opens, *, hermes_root, hermes_commit, restricted):
+    accepted = (len(opens) == 1 and not restricted and hermes_commit == ALLOWLIST_READ_COMMIT
+                and is_allowlist_read(opens[0], hermes_root))
+    return [] if accepted else opens
+
+
+def stock_commit(root):
+    """Return the checkout's commit, or None unless its tracked files are verifiably unmodified."""
+    def git(*args):
+        return subprocess.check_output(['git', '--no-optional-locks', '-C', str(root), *args],
+                                       stderr=subprocess.DEVNULL, text=True).strip()
+    try:
+        return None if git('status', '--porcelain', '--untracked-files=no') else git('rev-parse', 'HEAD')
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+class ConfigOpenExceptionTests(unittest.TestCase):
+    hermes = Path('/stock/hermes')
+
+    def allowlist_read(self, **changes):
+        stack = [[file, line or 1, name] for file, line, name in allowlist_read_stack(self.hermes)]
+        return dict(phase='bootstrap', mode='r', flags=os.O_RDONLY | os.O_CLOEXEC, stack=stack) | changes
+
+    def assert_refused(self, *opens, commit=ALLOWLIST_READ_COMMIT, restricted=False):
+        opens = list(opens)
+        self.assertEqual(unexpected_config_opens(opens, hermes_root=self.hermes, hermes_commit=commit,
+                                                 restricted=restricted), opens)
+
+    def test_only_one_stock_allowlist_read_is_accepted(self):
+        read = self.allowlist_read()
+        for opens in ([], [read]):
+            self.assertEqual(unexpected_config_opens(opens, hermes_root=self.hermes, restricted=False,
+                                                     hermes_commit=ALLOWLIST_READ_COMMIT), [])
+        self.assert_refused(read, read)
+        self.assert_refused(read, self.allowlist_read(phase='dispatch'))
+        self.assert_refused(read, restricted=True)
+        for commit in (None, '', ALLOWLIST_READ_COMMIT[:12], 'a6a705983d77be85fa50121eb5f7768f4f6c321d'):
+            with self.subTest(commit=commit):
+                self.assert_refused(read, commit=commit)
+
+    def test_other_phases_and_write_capable_opens_are_refused(self):
+        for changes in (dict(phase='discovery'), dict(phase='dispatch'), dict(phase=None),
+                        dict(mode='r+', flags=os.O_RDWR | os.O_CLOEXEC),
+                        dict(mode='w', flags=os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC),
+                        dict(flags=os.O_RDWR | os.O_CLOEXEC), dict(flags=os.O_CREAT | os.O_CLOEXEC),
+                        dict(mode='r+'), dict(mode=None)):
+            with self.subTest(**changes):
+                self.assert_refused(self.allowlist_read(**changes))
+
+    def test_other_callers_are_refused(self):
+        stack = self.allowlist_read()['stack']
+        product = ['/home/plugins/hermes-waypoint/guided.py', 82, 'read_settings']
+        for index, (file, line, name) in enumerate(stack):
+            before, after = stack[:index], stack[index + 1:]
+            changed = dict(missing=[], other_file=[[f'/copy{file}', line, name]],
+                           other_function=[[file, line, f'{name}_other']],
+                           waypoint_caller=[product, [file, line, name]])
+            if file.startswith(f'{self.hermes}/'):
+                changed['other_line'] = [[file, line + 1, name]]
+            for change, frames in changed.items():
+                with self.subTest(change=change, frame=name, index=index):
+                    self.assert_refused(self.allowlist_read(stack=[*before, *frames, *after]))
+        self.assert_refused(self.allowlist_read(stack=[*stack, product]))
+        self.assert_refused(self.allowlist_read(stack=[product, *stack[-4:]]))
+        self.assert_refused(self.allowlist_read(stack=[]))
+
+    def test_only_an_unmodified_checkout_identifies_its_commit(self):
+        with tempfile.TemporaryDirectory(prefix='waypoint-stock-') as temporary:
+            root = Path(temporary)
+            self.assertIsNone(stock_commit(root / 'missing'))
+            self.assertIsNone(stock_commit(root))
+            tracked = root / 'tracked'
+            tracked.write_text('stock', encoding='utf-8')
+            git = ['git', '-C', str(root), '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid']
+            for command in (['init', '-q'], ['add', 'tracked'], ['commit', '-q', '-m', 'stock']):
+                subprocess.run([*git, *command], check=True, capture_output=True)
+            head = subprocess.check_output([*git, 'rev-parse', 'HEAD'], text=True).strip()
+            self.assertEqual(stock_commit(root), head)
+            tracked.write_text('modified', encoding='utf-8')
+            self.assertIsNone(stock_commit(root))
 
 
 @unittest.skipUnless(os.environ.get('WAYPOINT_NATIVE_TEST') == '1',
@@ -1090,6 +1215,20 @@ os._exit(0)
         return persistence, store, record, agent
 
     def managed_session_probe(self, agent, *requests, frozen=None, **worker):
+        observed = self.run_managed_session_probe(agent, *requests, frozen=frozen, **worker)
+        # Identify the runtime only when there is an open to judge; none is always fine.
+        root = self.hermes_root()
+        commit = stock_commit(root) if observed['config_opens'] else None
+        restricted = bool(worker.get('safe_mode') or worker.get('ignore_user_config'))
+        self.assertEqual(unexpected_config_opens(observed['config_opens'], hermes_root=root, hermes_commit=commit,
+                                                 restricted=restricted), [], observed)
+        return observed
+
+    def hermes_root(self):
+        import hermes_cli
+        return Path(hermes_cli.__file__).resolve().parents[1]
+
+    def run_managed_session_probe(self, agent, *requests, frozen=None, **worker):
         from hermes_cli.config import read_user_config_raw
 
         payload = dict(config=read_user_config_raw() if frozen is None else frozen,
@@ -1099,17 +1238,36 @@ os._exit(0)
                                 input=json.dumps(payload), env=dict(os.environ, HERMES_HOME=str(self.home)),
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
-        observed = json.loads(result.stdout)
-        self.assertEqual(observed['config_opens'], [], observed)
-        return observed
+        return json.loads(result.stdout)
+
+    def test_native_managed_worker_audit_catches_waypoint_config_reads(self):
+        *_, agent = self.selected_session_fixture()
+        # Fault this fixture's Waypoint copy, not Hermes: read the live config on load and on dispatch.
+        plugin, config = self.home / 'plugins/hermes-waypoint/__init__.py', str(self.home / 'config.yaml')
+        with plugin.open('a', encoding='utf-8') as stream:
+            stream.write(f'\n\nopen({config!r}).close()\nserve = _run\n\n\n'
+                         f'def _run(app, params):\n    open({config!r}).close()\n    return serve(app, params)\n')
+        observed = self.run_managed_session_probe(agent, dict(action='check', mission='shared'))
+        self.assertEqual(observed['replies'], [dict(ok=True, result=dict(state='readable', writable=True))])
+        opens = observed['config_opens']
+        product = [opened for opened in opens if opened['stack'][0][0] == str(plugin)]
+        self.assertEqual([(opened['phase'], opened['stack'][0][2]) for opened in product],
+                         [('discovery', '<module>'), ('dispatch', '_run')], observed)
+        # Only import machinery is left out of a recorded stack.
+        self.assertTrue(all(Path(file).is_file() for opened in opens for file, _, _ in opened['stack']), observed)
+        for refused in (opens, *([opened] for opened in product)):
+            self.assertEqual(unexpected_config_opens(refused, hermes_root=self.hermes_root(), restricted=False,
+                                                     hermes_commit=ALLOWLIST_READ_COMMIT), refused)
 
     def assert_managed_session_denied(self, agent, record, *, error, **worker):
+        before = self.selection_snapshot()
         observed = self.managed_session_probe(
-            agent, dict(action='check', mission='shared'),
+            agent, dict(action='check', mission='shared'), dict(action='guide', mission='shared'),
             dict(action='detail', mission='shared', record_id=record), **worker)
         self.assertTrue(observed['registered'], observed)
-        self.assertEqual(observed['replies'], [dict(ok=False, error=error)] * 2)
+        self.assertEqual(observed['replies'], [dict(ok=False, error=error)] * 3)
         self.assertEqual(observed['mission_connections'], 0)
+        self.assertEqual(self.selection_snapshot(), before)
 
     def test_native_managed_worker_reads_frozen_selected_session(self):
         from hermes_cli.config import read_user_config_raw
@@ -1137,6 +1295,78 @@ os._exit(0)
         self.assertGreater(observed['mission_connections'], 0)  # Calibrate the denied-case observer.
         self.assertEqual(self.selection_snapshot(), before)
 
+    def test_native_managed_worker_discovers_evidence_from_mission_id(self):
+        _, store, _, agent = self.selected_session_fixture()
+        lead = store.append('shared', actor='owner-a', kind='intent', text='Bisect the parser')
+        finding = store.append('shared', actor='owner-a', kind='evidence', text='Parser 2 fails', refs=[lead])
+        store.reserve('shared', lead, actor='owner-a', ttl=300)
+        store.create('foreign', actor='owner-a', origin='fixture', goal='keep separate', acceptance='not disclosed')
+        store.append('foreign', actor='owner-a', kind='intent', text='foreign lead')
+        before = self.selection_snapshot()
+
+        # The worker is given the mission ID only; the detail IDs come from its own guide reply.
+        observed = self.managed_session_probe(agent, dict(action='guide', mission='shared', limit=1),
+                                              follow_guide=True)
+        guide, detail = observed['replies']
+        self.assertTrue(guide['ok'], guide)
+        item, = guide['result']['items']
+        self.assertEqual((item['id'], item['readiness']['state'], item['pointers']), (lead, 'held', [finding]))
+        self.assertTrue(detail['ok'], detail)
+        self.assertEqual([row['text'] for row in detail['result']['records']], ['Parser 2 fails'])
+
+        refused = [dict(action='changes'), dict(action='changes', since='start'), dict(action='page'),
+                   dict(action='status'), dict(action='export'),
+                   dict(action='append', kind='evidence', text='must not be saved'),
+                   dict(action='reserve', intent=lead),
+                   dict(action='finish', intent=lead, token='0' * 32, text='must not be saved')]
+        observed = self.managed_session_probe(agent, dict(action='guide', mission='foreign'),
+                                              *(dict(request, mission='shared') for request in refused))
+        self.assertEqual(observed['replies'], [dict(ok=False, error='session mission mismatch')]
+                         + [dict(ok=False, error='local config unverified')] * len(refused))
+        self.assertEqual(observed['mission_connections'], 0)
+        # Whole-file equality covers records, spent steps, holds and grants.
+        self.assertEqual(self.selection_snapshot(), before)
+
+    def test_native_managed_worker_refuses_rotated_and_forked_sessions(self):
+        persistence, _, record, agent = self.selected_session_fixture()
+        identity = 'missing, conflicting or stale Hermes session identity'
+        self.assert_managed_session_denied(agent, record, turn_origin='plugin_fork:fixture', error=identity)
+        # Positive control: the same selection still serves an ordinary worker.
+        observed = self.managed_session_probe(agent, dict(action='guide', mission='shared'))
+        self.assertTrue(observed['replies'][0]['ok'], observed)
+
+        persistence.sessions.end(agent.session_id, 'compression')
+        rotated = self.session_agent(persistence, 'waypoint-native-rotated-worker', parent_session_id=agent.session_id)
+        self.assert_managed_session_denied(agent, record, error=identity)
+        self.assert_managed_session_denied(rotated, record, error='no Waypoint selection for this session')
+
+    def test_session_checkpoint_carries_to_a_later_authorized_session(self):
+        persistence, store, _, earlier = self.selected_session_fixture()
+        claim = store.append('shared', actor='owner-a', kind='assumption', text='Cache causes the failure')
+        baseline = self.session_dispatch(earlier, 'changes')
+        self.assertTrue(baseline['ok'], baseline)
+        checkpoint = baseline['result']['checkpoint']
+        self.assertEqual(checkpoint, claim)
+        persistence.sessions.end(earlier.session_id, 'agent_close')
+        negative = store.append('shared', actor='owner-a', kind='evidence', text='Still fails', polarity='negative')
+        challenge = store.append('shared', actor='owner-a', kind='challenge', text='Claim disputed',
+                                 refs=[claim, negative])
+
+        later = self.session_agent(persistence, 'waypoint-native-later')
+        # Knowing a checkpoint is not permission to read the mission.
+        self.assertEqual(self.session_dispatch(later, 'changes', since=checkpoint),
+                         dict(ok=False, error='no Waypoint selection for this session'))
+        self.session_command(*self.selection_args(later, store.path, 'owner-a'), '--confirm')
+        before = self.selection_snapshot()
+        reply = self.session_dispatch(later, 'changes', since=checkpoint)
+        self.assertTrue(reply['ok'], reply)
+        self.assertEqual([item['id'] for item in reply['result']['changes']], [negative, challenge])
+        target = reply['result']['changes'][1]['refs'][0]
+        self.assertEqual(target, dict(id=claim, kind='assumption', before_checkpoint=True))
+        detail = self.session_dispatch(later, 'detail', record_id=target['id'])
+        self.assertEqual(detail['result']['correction_links']['links'], [dict(id=challenge, kind='challenge')])
+        self.assertEqual(self.selection_snapshot(), before)
+
     def test_native_managed_worker_refuses_unavailable_config_backend(self):
         _, _, record, agent = self.selected_session_fixture()
         self.assert_managed_session_denied(agent, record, unavailable_backend=True, error='local config unverified')
@@ -1161,7 +1391,8 @@ os._exit(0)
         # Same valid settings, selection and turn as the ordinary control. Ignore-only
         # can reach the registered handler; safe mode is stopped by native discovery.
         self.assert_managed_session_denied(agent, record, ignore_user_config=True, error='local config unverified')
-        safe = self.managed_session_probe(agent, dict(action='detail', mission='shared', record_id=record),
+        safe = self.managed_session_probe(agent, dict(action='guide', mission='shared'),
+                                          dict(action='detail', mission='shared', record_id=record),
                                           safe_mode=True, ignore_user_config=True)
         self.assertEqual(safe, dict(registered=False, replies=[], config_opens=[], mission_connections=0))
 
@@ -1846,7 +2077,7 @@ os._exit(0)
 
 
 def _managed_session_probe(config, session_id, turn_session, requests, mission_path,
-                           safe_mode=False, ignore_user_config=False, unavailable_backend=False):
+                           safe_mode=False, ignore_user_config=False, **probe):
     # Match the child's bootstrap order; no Hermes config, agent or plugin runtime
     # is imported by this module's top level before the native admission policy binds.
     from agent.managed_worker import bind_worker_policy
@@ -1861,17 +2092,25 @@ def _managed_session_probe(config, session_id, turn_session, requests, mission_p
     if turn_session is not None:
         scope = scope.for_turn(turn_session, 'fixture-turn', Fence(1, 1))
     with push_state(scope=scope):
-        return _probe_registered_tool(home, session_id, requests, Path(mission_path).as_uri(),
-                                      unavailable_backend=unavailable_backend)
+        return _probe_registered_tool(home, session_id, requests, Path(mission_path).as_uri(), **probe)
 
 
-def _probe_registered_tool(home, session_id, requests, mission_uri, *, unavailable_backend):
+def _probe_registered_tool(home, session_id, requests, mission_uri, *, unavailable_backend=False,
+                           turn_origin=None, follow_guide=False):
     observed = dict(registered=False, replies=[], config_opens=[], mission_connections=0)
     config_path = str(home / 'config.yaml')
+    phase = 'discovery'
 
     def audit(event, args):
         if event == 'open' and args[0] in (config_path, os.fsencode(config_path)):
-            observed['config_opens'].append(args[1:])
+            # Name the caller, innermost first: the reader may be Hermes, not Waypoint.
+            frame, stack = sys._getframe(1), []
+            while frame is not None:
+                code = frame.f_code
+                if code.co_filename not in IMPORT_MACHINERY:
+                    stack.append((code.co_filename, frame.f_lineno, code.co_name))
+                frame = frame.f_back
+            observed['config_opens'].append(dict(phase=phase, mode=args[1], flags=args[2], stack=stack))
         if event == 'sqlite3.connect' and str(args[0]).partition('?')[0] == mission_uri:
             observed['mission_connections'] += 1
 
@@ -1886,13 +2125,25 @@ def _probe_registered_tool(home, session_id, requests, mission_uri, *, unavailab
     observed['registered'] = registry.get_entry('mission_knowledge', scope=str(home)) is not None
     if observed['registered']:
         with closing(open_persistence(profile_scope(home=home))) as persistence:
+            phase = 'bootstrap'
             agent = NativePluginTests.session_agent(persistence, session_id, create=False)
+            phase = 'dispatch'
+
+            def invoke(request):
+                return json.loads(agent._invoke_tool('mission_knowledge', request, 'fixture-call'))
+
+            if turn_origin is not None:
+                from agent.plugin_session_fork import _TURN_ORIGIN
+                _TURN_ORIGIN.set(turn_origin)
             # Leave bootstrap and registration healthy; fault only the runtime lookup.
             backend = (patch.dict(os.environ, HERMES_CONFIG_BACKEND='waypoint-test-unavailable')
                        if unavailable_backend else nullcontext())
             with backend:
-                observed['replies'] = [json.loads(agent._invoke_tool('mission_knowledge', request, 'fixture-call'))
-                                       for request in requests]
+                observed['replies'] = [invoke(request) for request in requests]
+                if follow_guide and observed['replies'][-1]['ok']:
+                    item = observed['replies'][-1]['result']['items'][0]
+                    observed['replies'].append(invoke(dict(action='detail', mission=requests[-1]['mission'],
+                                                           record_ids=item['pointers'])))
     return observed
 
 

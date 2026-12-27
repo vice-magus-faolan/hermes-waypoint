@@ -157,7 +157,7 @@ class Sessions:
         scope = current_scope()
         require(not isinstance(scope, TurnScope) or scope.session == session, IDENTITY)
         # Frozen config can attest these reads, not operator commands or mutations.
-        worker_read = isinstance(params, dict) and params.get("action") in ("check", "detail")
+        worker_read = isinstance(params, dict) and params.get("action") in ("check", "detail", "guide")
         # The shared per-session lock spans the operation, not just receipt lookup.
         # A successful leave waits for admitted work; no later call can rebind this ID.
         try:

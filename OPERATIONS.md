@@ -65,15 +65,38 @@ Adoption does not edit native configuration, remove the original receipt, copy a
 - To leave, take the leave reference printed by `continue` and run `hermes -p "$profile" waypoint session leave "$session_id" "$leave_reference"`. A mismatching reference does not retire a selection. After leave succeeds, later calls in that session cannot access the old mission or be redirected to a new one. A call already admitted can finish before leave returns; leave does not cancel a running turn. Use a fresh session ID if you want to rejoin. Keep the small retired-session markers; do not edit receipt or lock files to force a rebind. Leave does not affect other sessions, native settings or any mission store.
 - To roll back to the documented legacy behavior, first stop session-mode callers and explicitly leave any selections you do not want to retain. Unset the one participation setting (`hermes -p "$profile" config unset "$participation_key"`) and refresh only the authorized serving runtime. Existing profile bindings and guided receipts were not migrated or deleted. A fresh legacy registration can again expose its profile-wide binding: do not expect isolation in that mode. Remaining session receipts are dormant, not erased; re-enabling session mode can make still-valid selections usable again.
 
-In session mode, an ordinary local managed worker (including a managed Kanban turn) can use `check` and `detail` after an operator selects its exact physical session. Waypoint uses that worker's frozen, file-backed profile settings for the loaded plugin; it does not reopen the live config or use a saved profile binding. The snapshot must explicitly select session mode. Safe mode, ignore-user-config, hosted or non-file-backed profiles, and workers whose local turn or policy cannot be verified do not get this access. Operator commands still use the local saved settings. A `check` result of `writable: true` describes the mission's state, not permission for a frozen worker to write.
+In session mode, an ordinary local managed worker (including a managed Kanban turn) can use `check`, `guide` and `detail` after an operator selects its exact physical session. Given only the selected mission ID, the worker can call `guide` to find a lead and pass its `pointers` to `detail` (up to four IDs per call). It cannot use `changes`, `page`, `status`, `export` or any write or reservation action. The published alpha.5 allows this worker only `check` and `detail`, so there it needs exact record IDs from the evidence owner. Waypoint uses that worker's frozen, file-backed profile settings for the loaded plugin; it does not reopen the live config or use a saved profile binding. The snapshot must explicitly select session mode. Safe mode, ignore-user-config, hosted or non-file-backed profiles, and workers whose local turn or policy cannot be verified do not get this access. Operator commands still use the local saved settings. A `check` result of `writable: true` describes the mission's state, not permission for a frozen worker to write.
 
-The offline compatibility suite targets unmodified Hermes v0.23.3, v0.23.6 and v1.0.7, including fresh processes with those releases' native managed-worker policy bound before runtime imports. It does not start a live gateway, admit a Kanban claim, call a model, or exercise a hosted profile. All three pinned releases expose the policy's ignore-user-config bit only through a private, process-checked reader. Waypoint refuses this worker access if it cannot verify that policy; other releases are not covered by this compatibility claim.
+The offline compatibility suite targets unmodified Hermes v0.23.3, v0.23.6, v1.0.7, v1.0.8 and v1.1.1, including fresh processes with those releases' native managed-worker policy bound before runtime imports. It does not start a live gateway, admit a Kanban claim, call a model, or exercise a hosted profile. Waypoint reads the policy's ignore-user-config bit through a private, process-checked Hermes reader, because v0.23.3, v0.23.6 and v1.0.7 expose it no other way. Waypoint refuses this worker access if it cannot verify that policy; other releases are not covered by this compatibility claim.
 
 Waypoint uses the native physical session ID and verifies its conversation metadata and local persisted session row; missing or conflicting context is rejected, never substituted with a saved profile binding. Tool definitions are shared across the profile and do not reveal the selected mission IDs. Private receipts detect malformed, altered or misplaced content, but same-UID callers with access to the profile and stores remain trusted. See [Security](SECURITY.md#trust-model).
 
 ## Find evidence with the guide
 
 In a selected mission, call `mission_knowledge(action="guide", mission="MISSION_ID")`. Follow item `pointers` with `detail`, and use `next_offset` when results are omitted. The guide is read-only and remains available on stopped missions; it does not assign or reserve work. Corrections are links, not verdicts, and negative observations apply to the method tested. Coordinate with the holder of an active intent.
+
+## Catch up since a checkpoint
+
+`changes` is in the current source, not in the published alpha.5. It lets a returning investigator see what was recorded since they last looked. Managed workers with frozen settings cannot use it.
+
+1. Call `mission_knowledge(action="changes", mission="MISSION_ID")` without `since`. It lists no changes and returns a `checkpoint`: the newest record's ID, or `start` if the mission has no records. `recorded` says how many records already exist. Read those with `guide` or `page`.
+2. Keep the checkpoint yourself, for example in your handoff notes. Waypoint does not store it or note that you read anything.
+3. In a later session with authorized access to the same mission, call `mission_knowledge(action="changes", mission="MISSION_ID", since="CHECKPOINT")`. While `remaining` is above 0, call again with the newly returned `checkpoint`. If nothing was added, `changes` is empty and the checkpoint stays the same.
+
+You can also use the ID of the last record you read in append order as `since`, or `start` to list the whole mission. `limit` is 1 to 20 (default 20).
+
+Changes are listed oldest first in append order, so records added while you page appear on later pages without gaps or repeats. Each item has a 160-character preview, its `kind`, and these pointers for `detail`:
+
+- `refs`: the records it refers to, each with its `kind`. `before_checkpoint: true` marks a record at or before the `since` you sent, so a challenge or supersession of a claim you had already seen stands out.
+- `correction_links`: later challenges and supersessions of this item, as in `page` and `detail`.
+
+A challenge is a competing claim, not a verdict. Negative evidence rules out only the method actually tested.
+
+`current_leads` is a separate snapshot taken at `as_of`, not a list of changes. It shows up to five intents with their readiness, whether they are old or new. Intents with no filed attempt or linked evidence come first, oldest first. Waypoint has no "resolved" state for an intent, so inspect the evidence before treating one as open. Use `guide` for omitted leads and unresolved challenges.
+
+**Not tracked as changes:** reservations and their expiry, pause, resume, cancellation, grants, spent steps and session selections. Use `status`, `export` and intent readiness for those. A challenge whose `refs` omit the claim it disputes cannot be linked to that claim.
+
+A checkpoint is a position, not a credential. It grants no access, and an unselected session holding one is still refused. A malformed ID, an unknown ID and an ID from another mission get the same error. After restoring an older backup, a checkpoint recorded after that backup is refused too. Use an earlier known ID or `start`.
 
 ## Guided participation in a fresh local session
 

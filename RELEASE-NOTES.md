@@ -1,5 +1,13 @@
 # Waypoint v0.1.0-alpha.5 release notes
 
+## Unreleased, after alpha.5
+
+These changes are in the current source only. The published alpha.5 tag does not include them.
+
+- **Catch up since a checkpoint.** The read-only `changes` action returns a checkpoint to keep, then lists records appended after it, including corrections to older claims. See [Operations](OPERATIONS.md#catch-up-since-a-checkpoint).
+- **Discovery for local managed workers.** A selected ordinary local managed worker can also call `guide`, so it can find evidence from the mission ID alone. It still cannot write, reserve, or use `changes`, `page`, `status` or `export`.
+- **Compatibility checks.** The offline suite also targets Hermes v1.0.7, v1.0.8 and v1.1.1.
+
 ## Changes since alpha.4
 
 - **Reads for local managed workers.** An ordinary local managed worker, including a Kanban worker, can use `check` and exact-ID `detail` after an operator selects a mission for that worker's physical session. Waypoint uses the loaded plugin's frozen, file-backed profile settings, which must explicitly enable session mode. It does not reopen live config or fall back to a profile binding. The worker cannot write even when `check` reports `writable: true`.
