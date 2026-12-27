@@ -159,6 +159,8 @@ def _register_tool(ctx, route, *, session_mode=False, invited_mission=None):
             "Returned intents include readiness on page and in scalar or ordered batch detail. "
             "Use guide for bounded evidence-linked investigation and collaboration openings; "
             "follow its pointers with detail. It does not assign work or verify conclusions. "
+            "Its unlisted field names records that no guide item lists or points to, newest first; "
+            "read those too before calling a mission empty or a handoff complete. "
             "Use changes without since to get a checkpoint and keep it. Later, pass it as since to "
             "list records appended after it, and repeat with each returned checkpoint until "
             "remaining is 0. A checkpoint is a position, not permission to read a mission."

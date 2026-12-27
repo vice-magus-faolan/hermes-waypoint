@@ -887,6 +887,62 @@ os._exit(0)
             self.assertEqual(call('status'), status)
             self.assertEqual(self.path.read_bytes(), before)
 
+    def test_native_guide_accounts_for_records_it_does_not_list(self):
+        peer, _, store = self.readiness_profiles()
+        for mission in ('handoff', 'foreign'):
+            store.create(mission, actor='operator', origin='Synthetic', goal='Find parser cause',
+                         acceptance='Explain the failure', steps=100, seconds=600)
+
+        def call(action, **fields):
+            return self.scoped_result(peer, action=action, mission='handoff', **fields)
+
+        self.scoped_result(peer, action='append', mission='foreign', kind='evidence', text='Foreign finding')
+        empty = call('guide')
+        self.assertEqual((empty['items'], empty['total'], empty['unlisted']),
+                         ([], 0, dict(links=[], total=0, omitted=0)))
+
+        # Unlinked records still make no lead, but the reply no longer looks like an empty mission.
+        finding = call('append', kind='evidence', text='Parser 2 passes with cache off', polarity='positive')
+        fact = call('append', kind='fact', text='Cache matters', refs=[finding])
+        unlinked = call('guide')
+        self.assertEqual((unlinked['items'], unlinked['total']), ([], 0))
+        self.assertEqual(unlinked['unlisted'], dict(total=2, omitted=0, links=[
+            dict(id=fact, kind='fact'), dict(id=finding, kind='evidence', polarity='positive')]))
+
+        lead = call('append', kind='intent', text='Bisect the cache')
+        support = [call('append', kind='evidence', text=f'Run {number}', refs=[lead], polarity='positive')
+                   for number in range(6)]
+        corrections = [call('append', kind='supersession', text=f'Citation {number}', refs=[lead])
+                       for number in range(5)]
+        guide = call('guide')
+        item = guide['items'][0]
+        self.assertEqual((item['id'], item['corrections_omitted'], item['readiness']['evidence_links']['omitted']),
+                         (lead, 1, 2))
+        # Evidence cut from the lead's links is unlisted. Cut corrections are guide items already.
+        self.assertEqual([link['id'] for link in guide['unlisted']['links']], [support[1], support[0], fact, finding])
+        self.assertLessEqual(set(corrections), {entry['id'] for entry in guide['items']})
+
+        call('append', kind='challenge', text='Cache claim disputed', refs=[fact, finding])
+        before = self.path.read_bytes()
+        reached, offset = set(), 0
+        while offset is not None:
+            page = call('guide', offset=offset, limit=3)
+            for entry in page['items']:
+                reached.update([entry['id'], *entry['pointers']])
+            # The whole guide decides what is unlisted, not the page being read.
+            self.assertEqual([link['id'] for link in page['unlisted']['links']], [support[1], support[0]])
+            offset = page['next_offset']
+        self.assertTrue(reached.isdisjoint(support[:2]))
+        recorded = {row['id'] for row in call('page', limit=20)['records']}
+        self.assertEqual(reached | set(support[:2]), recorded)
+        self.assertEqual(self.path.read_bytes(), before)
+
+        notes = [call('append', kind='assumption', text=f'Note {number}') for number in range(20)]
+        store.pause('handoff', actor='operator', reason='Review')
+        crowded = call('guide', limit=1)['unlisted']
+        self.assertEqual((crowded['total'], crowded['omitted']), (22, 2))
+        self.assertEqual([link['id'] for link in crowded['links']], notes[::-1])
+
     def test_native_check_unavailable_store(self):
         from hermes_cli.config import read_user_config_raw, unset_config_value
         from hermes_cli.plugins import save_plugin_setting
@@ -1326,6 +1382,62 @@ os._exit(0)
         self.assertEqual(observed['mission_connections'], 0)
         # Whole-file equality covers records, spent steps, holds and grants.
         self.assertEqual(self.selection_snapshot(), before)
+
+    def test_native_managed_worker_reads_a_handoff_from_mission_id(self):
+        from board_store import Store
+
+        persistence, store, seed, agent = self.selected_session_fixture()
+
+        def add(kind, text, *refs, **fields):
+            return store.append('shared', actor='owner-a', kind=kind, text=text, refs=refs, **fields)
+
+        lead = add('intent', 'Does the cache cause the failure?')
+        support = add('evidence', 'Parser 2 fails with cache on. Log A', lead, polarity='positive')
+        citation = add('supersession', 'Log A moved to log B. The observation is unchanged.', support)
+        failed = add('evidence', 'Clearing the cache once did not help. Not tested with cache off.', lead,
+                     polarity='negative')
+        claim = add('fact', 'The cache is the only cause', support)
+        challenge = add('challenge', 'One clear does not isolate the cache', claim, failed)
+        unlinked = add('evidence', 'Parser 1 passes with cache on', polarity='positive')
+        hold = store.reserve('shared', lead, actor='owner-a', ttl=300)
+        # A same-named mission in another store has nothing recorded, so nothing to hand off.
+        alternate = self.root / 'empty' / self.path.name
+        alternate.parent.mkdir()
+        empty = Store.initialize(alternate)
+        empty.create('shared', actor='owner-b', origin='fixture', goal='nothing yet', acceptance='none')
+        newcomer = self.selected_session(persistence, 'waypoint-native-empty', empty, 'owner-b')
+        before = self.selection_snapshot(), alternate.read_bytes()
+
+        # Mission ID only: every later ID comes from the worker's own guide replies.
+        observed = self.managed_session_probe(agent, dict(action='guide', mission='shared', limit=2),
+                                              read_handoff=True)
+        self.assertTrue(all(reply['ok'] for reply in observed['replies']), observed)
+        results = [reply['result'] for reply in observed['replies']]
+        pages = [result for result in results if 'items' in result]
+        records = {row['id']: row for result in results for row in result.get('records', ())}
+        self.assertGreater(len(pages), 1)
+        self.assertEqual(set(records), {seed, lead, support, citation, failed, claim, challenge, unlinked})
+        # The guide names the unlinked finding only as unlisted; its text comes from detail.
+        self.assertEqual([link['id'] for link in pages[0]['unlisted']['links']], [unlinked, seed])
+        self.assertEqual(records[unlinked]['text'], 'Parser 1 passes with cache on')
+        # A citation-only correction points back to a finding that still reads as recorded.
+        self.assertEqual(records[support]['correction_links']['links'], [dict(id=citation, kind='supersession')])
+        self.assertEqual((records[citation]['refs'], records[support]['polarity']), ([support], 'positive'))
+        # The dispute names its target and evidence, and no later record answers it.
+        self.assertEqual(records[claim]['correction_links']['links'], [dict(id=challenge, kind='challenge')])
+        self.assertEqual(records[challenge]['refs'], [claim, failed])
+        self.assertEqual(records[challenge]['correction_links']['total'], 0)
+        self.assertEqual(records[failed]['polarity'], 'negative')
+        readiness = records[lead]['readiness']
+        self.assertEqual((readiness['state'], readiness['author'], readiness['expires']),
+                         ('held', 'owner-a', hold['expires']))
+        self.assertNotIn(hold['token'], json.dumps(observed['replies']))
+
+        observed = self.managed_session_probe(newcomer, dict(action='guide', mission='shared'), read_handoff=True)
+        reply, = observed['replies']
+        self.assertEqual((reply['result']['total'], reply['result']['unlisted']),
+                         (0, dict(links=[], total=0, omitted=0)))
+        self.assertEqual((self.selection_snapshot(), alternate.read_bytes()), before)
 
     def test_native_managed_worker_refuses_rotated_and_forked_sessions(self):
         persistence, _, record, agent = self.selected_session_fixture()
@@ -2096,7 +2208,7 @@ def _managed_session_probe(config, session_id, turn_session, requests, mission_p
 
 
 def _probe_registered_tool(home, session_id, requests, mission_uri, *, unavailable_backend=False,
-                           turn_origin=None, follow_guide=False):
+                           turn_origin=None, follow_guide=False, read_handoff=False):
     observed = dict(registered=False, replies=[], config_opens=[], mission_connections=0)
     config_path = str(home / 'config.yaml')
     phase = 'discovery'
@@ -2144,7 +2256,27 @@ def _probe_registered_tool(home, session_id, requests, mission_uri, *, unavailab
                     item = observed['replies'][-1]['result']['items'][0]
                     observed['replies'].append(invoke(dict(action='detail', mission=requests[-1]['mission'],
                                                            record_ids=item['pointers'])))
+                if read_handoff:
+                    observed['replies'].extend(_read_handoff(invoke, requests[-1], observed['replies'][-1]))
     return observed
+
+
+def _read_handoff(invoke, request, reply):
+    """Follow the bundled skill: page the guide, then read every ID it names, four at a time."""
+    replies, found = [], {}
+    while reply['ok']:
+        guide = reply['result']
+        for item in guide['items']:
+            found.update(dict.fromkeys([item['id'], *item['pointers']]))
+        found.update(dict.fromkeys(link['id'] for link in guide['unlisted']['links']))
+        if guide['next_offset'] is None:
+            break
+        reply = invoke(dict(request, offset=guide['next_offset']))
+        replies.append(reply)
+    identities = list(found)
+    replies.extend(invoke(dict(action='detail', mission=request['mission'], record_ids=identities[start:start + 4]))
+                   for start in range(0, len(identities), 4))
+    return replies
 
 
 if __name__ == '__main__' and sys.argv[1:] == ['--managed-session-probe']:
