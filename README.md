@@ -122,7 +122,7 @@ Type `exit` to return to your original shell. Evidence remains available through
 
 ## Find what to investigate
 
-In a selected mission, call `mission_knowledge` with `{"action":"guide","mission":"parser-investigation"}` to find leads, challenges, negative observations and held work. Follow each item's `pointers` with `detail`; use `next_offset` to inspect omitted items. Corrections are not verdicts: inspect their scope and evidence. Negative observations concern the method actually tested. Coordinate on held work rather than duplicating it. Guide reads are bounded, remain available when a mission is stopped, and do not reserve or assign work. They do not list every record, so an empty guide does not mean an empty mission. A selected [local managed worker](OPERATIONS.md#recover-leave-or-roll-back) can use only `check`, `guide` and `detail`.
+In a selected mission, call `mission_knowledge` with `{"action":"guide","mission":"parser-investigation"}` to find leads, challenges, negative observations and held work. Pass an item's own `id` to `detail` to read beyond its 160-character preview, even when `pointers` is empty. Pass `pointers` to `detail` for related records, at most four IDs per call. Use `next_offset` to inspect omitted items. Corrections are not verdicts: inspect their scope and evidence. Negative observations concern the method actually tested. Coordinate on held work rather than duplicating it. Guide reads are bounded, remain available when a mission is stopped, and do not reserve or assign work. They do not list every record, so an empty guide does not mean an empty mission. A selected [local managed worker](OPERATIONS.md#recover-leave-or-roll-back) can use only `check`, `guide` and `detail`.
 
 ### Catch up later
 
