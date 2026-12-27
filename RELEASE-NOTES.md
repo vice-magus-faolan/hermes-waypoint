@@ -1,17 +1,16 @@
-# Waypoint v0.1.0-alpha.5 release notes
+# Waypoint v0.1.0-alpha.6 release notes
 
-## Unreleased, after alpha.5
+## Changes since alpha.5
 
-These changes are in the current source only. The published alpha.5 tag does not include them.
+- **Catch up since a checkpoint.** The read-only `changes` action returns a checkpoint to keep, then lists records appended after it, including corrections to older claims. You keep the checkpoint; Waypoint does not store it. See [Operations](OPERATIONS.md#catch-up-since-a-checkpoint).
+- **Discovery for local managed workers.** A selected ordinary local managed worker can also call `guide` with just the mission ID to find leads, challenges and negative observations. `guide` does not list every record. For example, it leaves out positive findings that no listed item links to, so an empty guide does not mean an empty mission. This worker can use only `check`, `guide` and `detail`. It still cannot write, reserve, or use `changes`, `page`, `status` or `export`.
+- **Compatibility checks.** The [offline suite](README.md#compatibility-checks) also targets Hermes v1.0.7, v1.0.8 and v1.1.1, alongside v0.23.3 and v0.23.6. It does not cover a live gateway, Kanban admission or model calls.
+- **Public quickstart.** The [first mission](README.md#first-mission) resolves the lightweight `v0.1.0-alpha.6` tag to a full commit SHA and installs Waypoint disabled, without a GitHub account or token. It stops without installing if the tag is missing or is not lightweight.
 
-- **Catch up since a checkpoint.** The read-only `changes` action returns a checkpoint to keep, then lists records appended after it, including corrections to older claims. See [Operations](OPERATIONS.md#catch-up-since-a-checkpoint).
-- **Discovery for local managed workers.** A selected ordinary local managed worker can also call `guide`, so it can find evidence from the mission ID alone. It still cannot write, reserve, or use `changes`, `page`, `status` or `export`.
-- **Compatibility checks.** The offline suite also targets Hermes v1.0.7, v1.0.8 and v1.1.1.
-
-## Changes since alpha.4
+## Introduced in alpha.5
 
 - **Reads for local managed workers.** An ordinary local managed worker, including a Kanban worker, can use `check` and exact-ID `detail` after an operator selects a mission for that worker's physical session. Waypoint uses the loaded plugin's frozen, file-backed profile settings, which must explicitly enable session mode. It does not reopen live config or fall back to a profile binding. The worker cannot write even when `check` reports `writable: true`.
-- **Public quickstart.** The [first mission](README.md#first-mission) resolves the lightweight `v0.1.0-alpha.5` tag to a full commit SHA and installs Waypoint disabled, without a GitHub account or token. The [offline compatibility checks](README.md#compatibility-checks) use Python 3.14 with Hermes v0.23.3 and v0.23.6. They cover fresh local workers, session isolation and the README walkthrough, not a live gateway, Kanban admission or model calls.
+- **Public quickstart.** The alpha.5 first mission resolved the lightweight `v0.1.0-alpha.5` tag to a full commit SHA and installed Waypoint disabled, without a GitHub account or token. Its offline compatibility checks used Python 3.14 with Hermes v0.23.3 and v0.23.6. They covered fresh local workers, session isolation and the README walkthrough, not a live gateway, Kanban admission or model calls.
 
 ## Known limits
 

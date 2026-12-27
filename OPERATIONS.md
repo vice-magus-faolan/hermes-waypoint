@@ -65,7 +65,7 @@ Adoption does not edit native configuration, remove the original receipt, copy a
 - To leave, take the leave reference printed by `continue` and run `hermes -p "$profile" waypoint session leave "$session_id" "$leave_reference"`. A mismatching reference does not retire a selection. After leave succeeds, later calls in that session cannot access the old mission or be redirected to a new one. A call already admitted can finish before leave returns; leave does not cancel a running turn. Use a fresh session ID if you want to rejoin. Keep the small retired-session markers; do not edit receipt or lock files to force a rebind. Leave does not affect other sessions, native settings or any mission store.
 - To roll back to the documented legacy behavior, first stop session-mode callers and explicitly leave any selections you do not want to retain. Unset the one participation setting (`hermes -p "$profile" config unset "$participation_key"`) and refresh only the authorized serving runtime. Existing profile bindings and guided receipts were not migrated or deleted. A fresh legacy registration can again expose its profile-wide binding: do not expect isolation in that mode. Remaining session receipts are dormant, not erased; re-enabling session mode can make still-valid selections usable again.
 
-In session mode, an ordinary local managed worker (including a managed Kanban turn) can use `check`, `guide` and `detail` after an operator selects its exact physical session. Given only the selected mission ID, the worker can call `guide` to find a lead and pass its `pointers` to `detail` (up to four IDs per call). It cannot use `changes`, `page`, `status`, `export` or any write or reservation action. The published alpha.5 allows this worker only `check` and `detail`, so there it needs exact record IDs from the evidence owner. Waypoint uses that worker's frozen, file-backed profile settings for the loaded plugin; it does not reopen the live config or use a saved profile binding. The snapshot must explicitly select session mode. Safe mode, ignore-user-config, hosted or non-file-backed profiles, and workers whose local turn or policy cannot be verified do not get this access. Operator commands still use the local saved settings. A `check` result of `writable: true` describes the mission's state, not permission for a frozen worker to write.
+In session mode, an ordinary local managed worker (including a managed Kanban turn) can use `check`, `guide` and `detail` after an operator selects its exact physical session. Given only the selected mission ID, the worker can call `guide` to find a lead and pass its `pointers` to `detail` (up to four IDs per call). `guide` [does not list every record](#find-evidence-with-the-guide), so this worker may still need exact IDs from the evidence owner. It cannot use `changes`, `page`, `status`, `export` or any write or reservation action. Alpha.5 allows this worker only `check` and `detail`, so there it needs exact record IDs from the evidence owner. Waypoint uses that worker's frozen, file-backed profile settings for the loaded plugin; it does not reopen the live config or use a saved profile binding. The snapshot must explicitly select session mode. Safe mode, ignore-user-config, hosted or non-file-backed profiles, and workers whose local turn or policy cannot be verified do not get this access. Operator commands still use the local saved settings. A `check` result of `writable: true` describes the mission's state, not permission for a frozen worker to write.
 
 The offline compatibility suite targets unmodified Hermes v0.23.3, v0.23.6, v1.0.7, v1.0.8 and v1.1.1, including fresh processes with those releases' native managed-worker policy bound before runtime imports. It does not start a live gateway, admit a Kanban claim, call a model, or exercise a hosted profile. Waypoint reads the policy's ignore-user-config bit through a private, process-checked Hermes reader, because v0.23.3, v0.23.6 and v1.0.7 expose it no other way. Waypoint refuses this worker access if it cannot verify that policy; other releases are not covered by this compatibility claim.
 
@@ -73,13 +73,13 @@ Waypoint uses the native physical session ID and verifies its conversation metad
 
 ## Find evidence with the guide
 
-In a selected mission, call `mission_knowledge(action="guide", mission="MISSION_ID")`. Follow item `pointers` with `detail`, and use `next_offset` when results are omitted. The guide is read-only and remains available on stopped missions; it does not assign or reserve work. Corrections are links, not verdicts, and negative observations apply to the method tested. Coordinate with the holder of an active intent.
+In a selected mission, call `mission_knowledge(action="guide", mission="MISSION_ID")`. Follow item `pointers` with `detail`, and use `next_offset` when results are omitted. The guide is read-only and remains available on stopped missions; it does not assign or reserve work. It leaves out positive evidence, facts and assumptions that have no linked challenge or supersession, unless a listed item points to them. An empty guide does not mean an empty mission; use `page` to browse all records where it is available. Corrections are links, not verdicts, and negative observations apply to the method tested. Coordinate with the holder of an active intent.
 
 ## Catch up since a checkpoint
 
-`changes` is in the current source, not in the published alpha.5. It lets a returning investigator see what was recorded since they last looked. Managed workers with frozen settings cannot use it.
+Added in alpha.6, `changes` lets a returning investigator see what was recorded since they last looked. Managed workers with frozen settings cannot use it.
 
-1. Call `mission_knowledge(action="changes", mission="MISSION_ID")` without `since`. It lists no changes and returns a `checkpoint`: the newest record's ID, or `start` if the mission has no records. `recorded` says how many records already exist. Read those with `guide` or `page`.
+1. Call `mission_knowledge(action="changes", mission="MISSION_ID")` without `since`. It lists no changes and returns a `checkpoint`: the newest record's ID, or `start` if the mission has no records. `recorded` says how many records already exist. Browse those with `page`, or use `guide` for leads.
 2. Keep the checkpoint yourself, for example in your handoff notes. Waypoint does not store it or note that you read anything.
 3. In a later session with authorized access to the same mission, call `mission_knowledge(action="changes", mission="MISSION_ID", since="CHECKPOINT")`. While `remaining` is above 0, call again with the newly returned `checkpoint`. If nothing was added, `changes` is empty and the checkpoint stays the same.
 
@@ -294,3 +294,23 @@ Alpha creates **schema 2** and checks application identity and schema version be
 For an alpha restore, stop all participating callers, choose a new private directory, copy a known-good schema-2 backup to `mission-knowledge.sqlite3`, then point each authorized profile at that restored path. Verify status, counters, history and origin before separately authorizing continuation. No native/profile database is overwritten.
 
 To roll back, stop participating sessions, disable the plugin in each participating profile and return to direct or managed native workflows. Retain the matching alpha source and store backups for later reads and exports.
+
+## Publish a release tag
+
+For the authorized publisher. The README install block resolves the release tag each time someone installs, so the tag must point to the right commit when it is first created and never move.
+
+1. After the release change merges, record the full merge commit SHA on `main` and wait for the `Tests` run for that push to pass. A pull request run tests a proposed merge result, not this commit.
+2. Confirm that the tag does not exist and that repository rules block updates and deletions of version tags.
+3. Create a lightweight tag directly at the recorded SHA. The install block refuses annotated tags.
+4. In Bash, check that the public tag is one lightweight row equal to the recorded SHA. Publish the prerelease only if this succeeds.
+
+   ```sh
+   release_sha=REPLACE_WITH_CHECKED_MAIN_SHA
+   release_url=https://github.com/vice-magus-faolan/hermes-waypoint.git
+   release_ref=refs/tags/v0.1.0-alpha.6
+   test "$(git ls-remote --exit-code "$release_url" "$release_ref" "${release_ref}^{}")" = "$release_sha"$'\t'"$release_ref"
+   ```
+
+5. Run the unmodified README install block over public HTTPS in a disposable profile without GitHub credentials. Check that the installed Git HEAD equals the recorded SHA and that Waypoint is disabled.
+
+If the tag points to the wrong commit, stop and publish a new version instead of moving it. Publishing a release does not authorize installing or enabling it in anyone's profile.
