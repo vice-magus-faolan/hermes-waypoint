@@ -13,7 +13,7 @@ import tempfile
 
 README = Path("/source/README.md")
 PUBLIC_URL = "https://github.com/vice-magus-faolan/hermes-waypoint.git"
-QUICKSTART_TAG = "v0.1.0-alpha.5"
+QUICKSTART_TAG = "v0.1.0-alpha.6"
 
 
 def first_mission():
@@ -86,6 +86,35 @@ def check_records(home, actor, registry):
     print(f"Exact detail returned the matching record {record_id}.", flush=True)
 
 
+def check_refused_tags(root, fixture, install, expected_sha):
+    """The literal install block must stop before the installer without a lightweight tag."""
+    for case, message in (("missing", "Could not resolve"), ("annotated", "Expected exactly one lightweight")):
+        repo = root / f"{case}-tag.git"
+        subprocess.run(["git", "clone", "--quiet", "--bare", fixture, repo], check=True)
+
+        def git(*args):
+            subprocess.run(["git", "-C", repo, "-c", "user.name=Fixture",
+                            "-c", "user.email=fixture@example.invalid", *args], check=True)
+
+        git("tag", "-d", QUICKSTART_TAG)
+        # Branches that a floating or ambiguous lookup could fall back to.
+        for branch in ("main", QUICKSTART_TAG):
+            git("update-ref", f"refs/heads/{branch}", expected_sha)
+        if case == "annotated":
+            git("tag", "-a", "-m", "Annotated fixture", QUICKSTART_TAG, expected_sha)
+        script = "\n".join((
+            "profile=refused-tag", "hermes() { printf 'INSTALLER REACHED\\n'; }",
+            install.replace(PUBLIC_URL, repo.as_uri(), 1),
+        ))
+        result = subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", script],
+            cwd=root, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        )
+        assert result.returncode == 1 and message in result.stderr, (case, result)
+        assert "INSTALLER REACHED" not in result.stdout, (case, result)
+        print(f"Install block refused the {case} tag before calling the installer.", flush=True)
+
+
 def walkthrough(bundle, expected_sha):
     assert re.fullmatch(r"[0-9a-f]{40}", expected_sha), expected_sha
     profile, preflight, install, setup, enable, disable = re.findall(
@@ -102,6 +131,8 @@ def walkthrough(bundle, expected_sha):
             ["git", "clone", "--bare", "--branch", QUICKSTART_TAG, bundle, fixture],
             check=True,
         )
+
+        check_refused_tags(root, fixture, install, expected_sha)
 
         # Hermes isolates Git config. Substitute only the transport for offline CI;
         # the README still resolves the tag and passes its SHA to the native installer.
